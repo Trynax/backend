@@ -113,6 +113,36 @@ export default <NetworkData>{
                         },
                     ],
                 },
+                {
+                    url: 'https://api.maple.finance/v2/graphql',
+                    body: JSON.stringify({
+                        query: `{
+                            poolV2(id: "0x80ac24aa929eaf5013f6436cda2a7ba190f5cc0b") {
+                                weeklyApy
+                            }
+                        }`,
+                    }),
+                    headers: { 'Content-Type': 'application/json' },
+                    scale: 1e30,
+                    extractors: [
+                        {
+                            type: 'path',
+                            token: '0x660975730059246a68521a3e2fbd4740173100f5', // syrupUSDC
+                            path: '$.data.poolV2.weeklyApy',
+                        },
+                    ],
+                },
+                {
+                    url: 'https://ethena.fi/api/yields/protocol-and-staking-yield',
+                    scale: 100,
+                    extractors: [
+                        {
+                            type: 'path',
+                            token: '0x211cc4dd073734da055fbf44a2b4667d5e5fe5d2', // sUSDe
+                            path: '$.stakingYield.value',
+                        },
+                    ],
+                },
             ],
             teth: {
                 address: '0xd09acb80c1e8f2291862c4978a008791c9167003', // tETH

@@ -241,8 +241,8 @@ export default <NetworkData>{
                     url: 'https://api.maple.finance/v2/graphql',
                     body: JSON.stringify({
                         query: `{
-                            syrupGlobals {
-                                apy
+                            poolV2(id: "0x80ac24aa929eaf5013f6436cda2a7ba190f5cc0b") {
+                                weeklyApy
                             }
                         }`,
                     }),
@@ -252,7 +252,7 @@ export default <NetworkData>{
                         {
                             type: 'path',
                             token: '0xab6e5a0c3799d020c790d34f7b2c02639e238af7', // syrupUSDC
-                            path: '$.data.syrupGlobals.apy',
+                            path: '$.data.poolV2.weeklyApy',
                         },
                     ],
                 },
