@@ -6,6 +6,10 @@ import { PricingService } from '../../modules/pricing/pricing-service';
 import { chainIdToChain } from '../../config/chain-id-to-chain';
 import { SnapshotsController, PoolController, EventController, TokenYieldsController } from '../../modules/controllers';
 import { updateVolumeAndFees } from '../../modules/actions/pool/update-volume-and-fees';
+import {
+    backfillEventPricesAfterPriceUpdate,
+    snapshotPricedTokens,
+} from '../../modules/actions/pool/backfill-event-prices';
 import { TokenController } from '../../modules/controllers/token-controller';
 import config from '../../config';
 import { AprsController } from '../../modules/controllers/aprs-controller';
@@ -126,10 +130,31 @@ export async function acquirePostgresAdvisoryLock(
     };
 }
 
-async function updateTokenPricesForAllChains(): Promise<void> {
-    const chains = Object.keys(config) as Chain[];
+export async function updateTokenPricesForAllChains(chains: Chain[] = Object.keys(config) as Chain[]): Promise<void> {
+    let pricedBefore: Map<Chain, Set<string>> | undefined;
+    try {
+        pricedBefore = await snapshotPricedTokens(chains);
+    } catch (error) {
+        logger.error('Failed to snapshot priced tokens before price update', { chains, err: error });
+    }
+
+    const errors: Error[] = [];
     const service = new PricingService(chains);
-    await service.updatePricesForChains(chains);
+    try {
+        await service.updatePricesForChains(chains);
+    } catch (error) {
+        errors.push(error instanceof Error ? error : new Error(`Unknown error: ${error}`));
+    }
+
+    try {
+        await backfillEventPricesAfterPriceUpdate(chains, pricedBefore);
+    } catch (error) {
+        errors.push(error instanceof Error ? error : new Error(`Unknown error: ${error}`));
+    }
+
+    if (errors.length > 0) {
+        throw new Error(errors.map((e) => e.message).join(', '));
+    }
 }
 
 export const jobHandlers: Record<string, JobHandler> = {

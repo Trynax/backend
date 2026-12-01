@@ -4,6 +4,7 @@ import { syncJoinExits as syncJoinExitsV3 } from '../actions/pool/v3/sync-join-e
 import { syncSwaps as syncSwapsV3 } from '../actions/pool/v3/sync-swaps';
 import { Chain } from '@prisma/client';
 import { updateVolumeAndFees } from '../actions/pool/update-volume-and-fees';
+import { backfillEventPrices, BackfillEventPricesOptions } from '../actions/pool/backfill-event-prices';
 import { getVaultSubgraphClient } from '../sources/subgraphs/vault';
 
 export function EventController() {
@@ -53,6 +54,9 @@ export function EventController() {
         },
         async updateVolumeAndFees(chain: Chain) {
             return updateVolumeAndFees(chain);
+        },
+        async backfillEventPrices(chain: Chain, options?: BackfillEventPricesOptions) {
+            return backfillEventPrices(chain, options);
         },
     };
 }

@@ -1,3 +1,4 @@
+import { Chain } from '@prisma/client';
 import { GqlChain, GqlHistoricalTokenPrice, Resolvers } from '../generated-schema';
 import _ from 'lodash';
 import { isAdminRoute } from '../../../../modules/auth/auth-context';
@@ -7,6 +8,10 @@ import moment from 'moment';
 import { TokenController } from '../../../../modules/controllers/token-controller';
 import { PricingService } from '../../../../modules/pricing';
 import { ContentController } from '../../../../modules/content/content-controller';
+import {
+    backfillEventPricesAfterPriceUpdate,
+    snapshotPricedTokens,
+} from '../../../../modules/actions/pool/backfill-event-prices';
 
 const resolvers: Resolvers = {
     Query: {
@@ -82,8 +87,20 @@ const resolvers: Resolvers = {
         tokenReloadTokenPrices: async (_parent, { chains }, context) => {
             isAdminRoute(context);
 
+            let pricedBefore: Map<Chain, Set<string>> | undefined;
+            try {
+                pricedBefore = await snapshotPricedTokens(chains);
+            } catch (error) {
+                logger.error('Failed to snapshot priced tokens before admin price reload', { chains, err: error });
+            }
+
             const service = new PricingService(chains);
             await service.updatePricesForChains(chains);
+            try {
+                await backfillEventPricesAfterPriceUpdate(chains, pricedBefore);
+            } catch (error) {
+                logger.error('Failed to backfill pool event prices after admin price reload', { chains, err: error });
+            }
             tokenService.invalidateTokenCaches();
 
             return true;

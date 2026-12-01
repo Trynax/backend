@@ -494,6 +494,30 @@ describe('updateVolumeAndFees, updateLifetimeValues, ProtocolService, and USD en
             Chain.SEPOLIA,
         );
         expect(enrichedJoins[0].valueUSD).toBe(10);
+
+        // When PrismaTokenPrice contains a zero price row, swapsUsd and joinExitsUsd still fall back to PrismaTokenCurrentPrice
+        mockTokenPriceFindMany.mockResolvedValue([{ tokenAddress: '0xtoken1', chain: Chain.SEPOLIA, price: 0 }]);
+        const enrichedJoinsZeroHistorical = await joinExitsUsd(
+            [
+                {
+                    id: 'join-2',
+                    tx: '0xtx2',
+                    type: 'JOIN',
+                    chain: Chain.SEPOLIA,
+                    poolId: '0xpool1',
+                    userAddress: '0xuser',
+                    blockNumber: 101,
+                    blockTimestamp: Math.floor(Date.now() / 1000),
+                    logIndex: 0,
+                    valueUSD: 0,
+                    payload: {
+                        tokens: [{ address: '0xtoken1', amount: '4', valueUSD: 0 }],
+                    },
+                } as any,
+            ],
+            Chain.SEPOLIA,
+        );
+        expect(enrichedJoinsZeroHistorical[0].valueUSD).toBe(10);
     });
 
     it('backfills empty subgraph token headers via fetchErc20Headers and preserves existing ERC20 metadata in addPools', async () => {

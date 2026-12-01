@@ -10,9 +10,13 @@ import {
     JobHandler,
     jobHandlers,
     SLOW_JOB_LOG_THRESHOLD_S,
+    updateTokenPricesForAllChains,
     WorkerRouteOptions,
     WorkerRoutes,
 } from './job-handlers';
+import { Chain } from '@prisma/client';
+import * as pricingServiceModule from '../../modules/pricing/pricing-service';
+import * as backfillModule from '../../modules/actions/pool/backfill-event-prices';
 import { env } from '../env';
 
 const SEPOLIA_ID = '11155111';
@@ -556,5 +560,58 @@ describe('worker drain', () => {
         mockClient.$queryRaw.mockResolvedValueOnce([{ locked: false }]);
         const skipped = await acquirePostgresAdvisoryLock('sync-pools-v3-11155111', mockClient as any);
         expect(skipped).toBeNull();
+    });
+});
+
+describe('updateTokenPricesForAllChains', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('snapshots priced tokens, updates prices, and backfills unpriced pool events', async () => {
+        const callOrder: string[] = [];
+        const pricedBefore = new Map<Chain, Set<string>>([[Chain.MAINNET, new Set()]]);
+        const snapshotSpy = vi.spyOn(backfillModule, 'snapshotPricedTokens').mockImplementation(async () => {
+            callOrder.push('snapshotPricedTokens');
+            return pricedBefore;
+        });
+        const updateSpy = vi
+            .spyOn(pricingServiceModule.PricingService.prototype, 'updatePricesForChains')
+            .mockImplementation(async () => {
+                callOrder.push('updatePricesForChains');
+            });
+        const backfillSpy = vi
+            .spyOn(backfillModule, 'backfillEventPricesAfterPriceUpdate')
+            .mockImplementation(async () => {
+                callOrder.push('backfillEventPricesAfterPriceUpdate');
+            });
+
+        await updateTokenPricesForAllChains([Chain.MAINNET]);
+
+        expect(snapshotSpy).toHaveBeenCalledWith([Chain.MAINNET]);
+        expect(updateSpy).toHaveBeenCalledWith([Chain.MAINNET]);
+        expect(backfillSpy).toHaveBeenCalledWith([Chain.MAINNET], pricedBefore);
+        expect(callOrder).toEqual([
+            'snapshotPricedTokens',
+            'updatePricesForChains',
+            'backfillEventPricesAfterPriceUpdate',
+        ]);
+    });
+
+    it('still runs event price backfill even if updatePricesForChains reports a chain error, then rethrows', async () => {
+        const pricedBefore = new Map<Chain, Set<string>>([
+            [Chain.MAINNET, new Set()],
+            [Chain.SEPOLIA, new Set()],
+        ]);
+        vi.spyOn(backfillModule, 'snapshotPricedTokens').mockResolvedValue(pricedBefore);
+        vi.spyOn(pricingServiceModule.PricingService.prototype, 'updatePricesForChains').mockRejectedValue(
+            new Error('sepolia failed'),
+        );
+        const backfillSpy = vi
+            .spyOn(backfillModule, 'backfillEventPricesAfterPriceUpdate')
+            .mockResolvedValue(undefined);
+
+        await expect(updateTokenPricesForAllChains([Chain.MAINNET, Chain.SEPOLIA])).rejects.toThrow('sepolia failed');
+        expect(backfillSpy).toHaveBeenCalledWith([Chain.MAINNET, Chain.SEPOLIA], pricedBefore);
     });
 });
