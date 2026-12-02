@@ -821,10 +821,7 @@ it('runs the remaining global jobs through the worker', async () => {
     expect((await postJob({ name: 'not-a-job', chain: SEPOLIA_CHAIN_ID })).status).toBe(400);
 });
 
-it('reads protocol metrics', async () => {
-    await stopServer();
-    await startServer();
-
+it('reads protocol metrics without restarting the API', async () => {
     const metrics = data(
         await graphql<{
             protocolMetricsChain: { chainId: string; poolCount: string; totalLiquidity: string };

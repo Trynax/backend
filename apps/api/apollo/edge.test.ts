@@ -1,14 +1,20 @@
 import { ApolloServer, HeaderMap } from '@apollo/server';
 import { buildSchema, GraphQLEnumType } from 'graphql';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import config from '../../../config';
+import { protocolService } from '../../../modules/protocol/protocol.service';
 import { schema } from '../gql/generated-schema-ast';
 import { ResolverContext } from '../gql/resolver-context';
+import protocolResolvers from '../gql/resolvers/protocol.resolvers';
 import { apolloEdgePlugin, CACHE_RULES, createApolloEdgePlugin, EdgePluginOptions, RATE_LIMIT_WINDOW_MS } from './edge';
 
 const QUOTE_ARGS = 'chain: SEPOLIA, tokenIn: "0x1", tokenOut: "0x2", swapType: EXACT_IN, swapAmount: "1"';
 
 describe('apolloEdgePlugin', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
     it('gives every query in the schema exactly one cache rule', () => {
         const queries = Object.keys(buildSchema(schema).getQueryType()!.getFields()).sort();
         const cached = CACHE_RULES.flatMap((rule) => rule.queries);
@@ -249,6 +255,59 @@ describe('apolloEdgePlugin', () => {
 
     it('exposes a strictly read-only schema with no Mutation root type', () => {
         expect(buildSchema(schema).getMutationType()).toBeUndefined();
+    });
+
+    it('does not cache empty protocol metrics responses or overwrite cached metrics during SWR', async () => {
+        let currentTime = 1_000_000;
+        const makeMetrics = (poolCount: string, totalLiquidity: string) => ({
+            chainId: '11155111',
+            poolCount,
+            totalLiquidity,
+            totalSwapVolume: '0',
+            totalSwapFee: '0',
+            swapFee24h: '0',
+            swapVolume24h: '0',
+            yieldCapture24h: '0',
+            surplus24h: '0',
+            numLiquidityProviders: '0',
+        });
+
+        const getMetricsSpy = vi
+            .spyOn(protocolService, 'getMetrics')
+            .mockResolvedValueOnce(makeMetrics('0', '0'))
+            .mockResolvedValueOnce(makeMetrics('2', '1234'))
+            .mockResolvedValueOnce(makeMetrics('0', '0'));
+
+        const { server, run } = await createTestServer(
+            { Query: protocolResolvers.Query as Record<string, (...args: unknown[]) => unknown> },
+            { now: () => currentTime },
+        );
+
+        // Even when the client omits poolCount from the selection set, an empty metrics response is not cached.
+        const empty = await run('{ protocolMetricsChain(chain: SEPOLIA) { totalLiquidity } }');
+        expect(empty.errors).toBeUndefined();
+        expect(empty.data).toEqual({ protocolMetricsChain: { totalLiquidity: '0' } });
+        expect(empty.headers.get('x-cache')).toBeUndefined();
+        expect(empty.headers.get('cache-control')).toBe('no-store');
+
+        // Once pools exist, the immediate next request reads fresh data and caches it.
+        const populated = await run('{ protocolMetricsChain(chain: SEPOLIA) { totalLiquidity } }');
+        expect(populated.data).toEqual({ protocolMetricsChain: { totalLiquidity: '1234' } });
+        expect(populated.headers.get('x-cache')).toBe('MISS');
+        expect(getMetricsSpy).toHaveBeenCalledTimes(2);
+
+        // Inside the SWR window (t + 70s), a background refresh returning empty metrics must not overwrite the cache.
+        currentTime += 70_000;
+        const stale = await run('{ protocolMetricsChain(chain: SEPOLIA) { totalLiquidity } }');
+        expect(stale.data).toEqual({ protocolMetricsChain: { totalLiquidity: '1234' } });
+        expect(stale.headers.get('x-cache')).toBe('STALE');
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(getMetricsSpy).toHaveBeenCalledTimes(3);
+
+        const stillPopulated = await run('{ protocolMetricsChain(chain: SEPOLIA) { totalLiquidity } }');
+        expect(stillPopulated.data).toEqual({ protocolMetricsChain: { totalLiquidity: '1234' } });
+
+        await server.stop();
     });
 
     it('evicts oldest entries when maxCacheBytes is exceeded and keeps keys fixed-length', async () => {

@@ -21,6 +21,16 @@ import { tokenService } from '../modules/token/token.service';
 // Price seeding copies from the deployed API, so a local database starts with production prices.
 const PRICE_SOURCE_API = 'https://api.frontier.fi/graphql';
 
+export function requireChain(chainId: string | undefined): Chain {
+    if (!chainId || !Object.hasOwn(chainIdToChain, chainId)) {
+        const valid = Object.entries(chainIdToChain)
+            .map(([id, name]) => `${id} (${name})`)
+            .join(', ');
+        throw new Error(`Invalid or missing chainId "${chainId ?? ''}". Valid chain IDs: ${valid}`);
+    }
+    return chainIdToChain[chainId];
+}
+
 /**
  * Used to run sync and maintenance tasks from the command line:
  * - Locally: `bun run task sync-pools-v3 11155111`
@@ -30,18 +40,21 @@ const PRICE_SOURCE_API = 'https://api.frontier.fi/graphql';
  * @param chainId
  * @returns
  */
-async function run(job: string = process.argv[2], chainId: string = process.argv[3]) {
+export async function run(job: string = process.argv[2], chainId: string = process.argv[3]) {
     console.log('Running job', job, chainId);
 
-    const chain = chainIdToChain[chainId];
+    const getChain = () => requireChain(chainId);
 
     if (job === 'reload-pools-v3') {
+        const chain = getChain();
         await upsertLastSyncedBlock(chain, PrismaLastBlockSyncedCategory.ADD_POOLS_V3, 0);
         return PoolController().addPoolsV3(chain, false);
     } else if (job === 'reload-pools-onchain-v3') {
+        const chain = getChain();
         await upsertLastSyncedBlock(chain, PrismaLastBlockSyncedCategory.POOLS_V3, 0);
         return PoolController().syncPoolsV3(chain);
     } else if (job === 'sor-sync-v3') {
+        const chain = getChain();
         console.log('Syncing V3 pools');
         await upsertLastSyncedBlock(chain, PrismaLastBlockSyncedCategory.ADD_POOLS_V3, 0);
         await PoolController().addPoolsV3(chain, false);
@@ -64,20 +77,21 @@ async function run(job: string = process.argv[2], chainId: string = process.argv
 
         return 'OK';
     } else if (job === 'add-pools-v3') {
-        return PoolController().addPoolsV3(chain);
+        return PoolController().addPoolsV3(getChain());
     } else if (job === 'sync-token-content-data') {
         return ContentController().syncTokenContentData();
     } else if (job === 'sync-pools-v3') {
-        return PoolController().syncPoolsV3(chain);
+        return PoolController().syncPoolsV3(getChain());
     } else if (job === 'update-liquidity-for-all-pools') {
-        return PoolController().updateLiquidityValuesForAllPools(chain);
+        return PoolController().updateLiquidityValuesForAllPools(getChain());
     } else if (job === 'update-liquidity-for-inactive-pools') {
-        return PoolController().updateLiquidityValuesForInactivePools(chain);
+        return PoolController().updateLiquidityValuesForInactivePools(getChain());
     } else if (job === 'sync-join-exits-v3') {
-        return EventController().syncJoinExitsV3(chain);
+        return EventController().syncJoinExitsV3(getChain());
     } else if (job === 'sync-snapshots') {
-        return SnapshotsController().syncSnapshots(chain);
+        return SnapshotsController().syncSnapshots(getChain());
     } else if (job === 'reload-pool-snapshots') {
+        const chain = getChain();
         const poolId = process.argv[4];
         if (!poolId) {
             throw new Error('Usage: reload-pool-snapshots <chainId> <poolId>');
@@ -85,17 +99,17 @@ async function run(job: string = process.argv[2], chainId: string = process.argv
         await SnapshotsController().reloadSnapshotsForPool(poolId, chain);
         return 'OK';
     } else if (job === 'sync-swaps-v3') {
-        return EventController().syncSwapsV3(chain);
+        return EventController().syncSwapsV3(getChain());
     } else if (job === 'update-volume-and-fees') {
-        return EventController().updateVolumeAndFees(chain);
+        return EventController().updateVolumeAndFees(getChain());
     } else if (job === 'backfill-event-prices') {
-        return EventController().backfillEventPrices(chain);
+        return EventController().backfillEventPrices(getChain());
     } else if (job === 'update-liquidity-24h-ago-v3') {
-        return PoolController().updateLiquidity24hAgoV3(chain);
+        return PoolController().updateLiquidity24hAgoV3(getChain());
     } else if (job === 'sync-bpt-balances') {
-        return UserBalancesController().syncBalances(chain);
+        return UserBalancesController().syncBalances(getChain());
     } else if (job === 'sync-user-balances-v3') {
-        return UserBalancesController().syncUserBalancesFromV3Subgraph(chain);
+        return UserBalancesController().syncUserBalancesFromV3Subgraph(getChain());
     } else if (job === 'sync-categories') {
         return ContentController().syncCategories();
     } else if (job === 'sync-rate-provider-reviews') {
@@ -105,14 +119,15 @@ async function run(job: string = process.argv[2], chainId: string = process.argv
     } else if (job === 'sync-tags') {
         return ContentController().syncCategories();
     } else if (job === 'sync-hook-data') {
-        return PoolController().syncHookData(chain);
+        return PoolController().syncHookData(getChain());
     } else if (job === 'reload-pool-aprs') {
-        await AprsController().reloadAprsAndIncentivizedCategory(chain);
+        await AprsController().reloadAprsAndIncentivizedCategory(getChain());
         return 'OK';
     } else if (job === 'reload-all-token-types') {
-        await ContentController().reloadAllTokenTypes(chain);
+        await ContentController().reloadAllTokenTypes(getChain());
         return 'OK';
     } else if (job === 'delete-token-type') {
+        const chain = getChain();
         const tokenAddress = process.argv[4];
         const type = process.argv[5] as PrismaTokenTypeOption | undefined;
         if (!tokenAddress || !type || !Object.values(PrismaTokenTypeOption).includes(type)) {
@@ -123,8 +138,8 @@ async function run(job: string = process.argv[2], chainId: string = process.argv
         await tokenService.deleteTokenType({ tokenAddress, type }, chain);
         return 'OK';
     } else if (job === 'update-pool-aprs') {
+        const chain = getChain();
         const aprService = new AprService();
-        const chain = chainIdToChain[chainId];
         const id = process.argv[4];
         if (id) {
             return aprService.updateAprForPool(chain, id);
@@ -132,12 +147,14 @@ async function run(job: string = process.argv[2], chainId: string = process.argv
             return aprService.updateAprs(chain);
         }
     } else if (job === 'update-prices') {
+        const chain = getChain();
         // await tokenService.syncTokenContentData(chain);
         // await TokenController().syncErc4626Tokens(chain);
         // await TokenController().syncErc4626OnChainData(chain);
         const service = new PricingService([chain]);
         return service.updatePrices(chain);
     } else if (job === 'update-erc4626-tokens') {
+        const chain = getChain();
         await TokenController().syncErc4626Tokens(chain);
         await TokenController().syncErc4626OnChainData(chain);
         const service = new PricingService([chain]);
@@ -145,17 +162,18 @@ async function run(job: string = process.argv[2], chainId: string = process.argv
     } else if (job === 'sync-token-tvl') {
         return TokenController().syncTvl();
     } else if (job === 'sync-erc4626') {
-        return TokenController().syncErc4626OnChainData(chain);
+        return TokenController().syncErc4626OnChainData(getChain());
     } else if (job === 'sync-token-yields') {
         await TokenYieldsController().fetchAndStoreAllYields();
         return 'OK';
     }
     // Maintenance
     else if (job === 'sync-current-prices') {
-        await syncCurrentPricesFromApi(chain);
+        await syncCurrentPricesFromApi(getChain());
 
         return 'OK';
     } else if (job === 'sync-historical-prices') {
+        const chain = getChain();
         console.log('Syncing all pools and tokens first');
         // await upsertLastSyncedBlock(chain, PrismaLastBlockSyncedCategory.ADD_POOLS_V3, 0);
         // await PoolController().addPoolsV3(chain, false);
@@ -265,17 +283,19 @@ async function run(job: string = process.argv[2], chainId: string = process.argv
     return Promise.reject(new Error(`Unknown job: ${job}`));
 }
 
-run()
-    .then((r) => console.log(r))
-    .then(async () => {
-        await prisma.$disconnect();
-        process.exit(0);
-    })
-    .catch(async (e) => {
-        console.error(e);
-        await prisma.$disconnect();
-        process.exit(1);
-    });
+if (require.main === module) {
+    run()
+        .then((r) => console.log(r))
+        .then(async () => {
+            await prisma.$disconnect();
+            process.exit(0);
+        })
+        .catch(async (e) => {
+            console.error(e);
+            await prisma.$disconnect();
+            process.exit(1);
+        });
+}
 
 async function syncCurrentPricesFromApi(chain: Chain) {
     const endpoint = PRICE_SOURCE_API;

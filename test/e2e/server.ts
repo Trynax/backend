@@ -46,6 +46,8 @@ const worker: AppProcess = {
     logs: [],
 };
 
+const expectedStops = new WeakSet<ChildProcess>();
+
 function tail(app: AppProcess): string {
     return app.logs.slice(-80).join('');
 }
@@ -89,7 +91,9 @@ async function start(app: AppProcess): Promise<void> {
     child.stdout?.on('data', capture);
     child.stderr?.on('data', capture);
     child.on('exit', (code) => {
-        app.logs.push(`\n[${app.name} exit ${code}]\n`);
+        if (!expectedStops.has(child)) {
+            app.logs.push(`\n[${app.name} exit ${code}]\n`);
+        }
     });
 
     const deadline = Date.now() + 60_000;
@@ -112,6 +116,7 @@ async function start(app: AppProcess): Promise<void> {
 async function stop(app: AppProcess): Promise<void> {
     const child = app.child;
     if (!child || child.exitCode != null) return;
+    expectedStops.add(child);
     child.kill('SIGTERM');
     const deadline = Date.now() + 5_000;
     while (Date.now() < deadline && child.exitCode == null) {

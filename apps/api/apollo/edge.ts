@@ -172,7 +172,7 @@ interface RateBucket {
 }
 
 type InFlightOutcome =
-    | { kind: 'data'; data: Record<string, unknown> }
+    | { kind: 'data'; data: Record<string, unknown>; cacheable: boolean }
     | { kind: 'error'; status: number | undefined; singleResult: FormattedExecutionResult }
     | { kind: 'aborted' };
 
@@ -347,6 +347,10 @@ export function createApolloEdgePlugin(
 
                             if (!isFresh && !entry.revalidating) {
                                 entry.revalidating = true;
+                                const bgContext: ResolverContext = {
+                                    ...requestContext.contextValue,
+                                    skipResponseCache: false,
+                                };
                                 Promise.resolve()
                                     .then(() =>
                                         execute({
@@ -354,11 +358,11 @@ export function createApolloEdgePlugin(
                                             document: requestContext.document,
                                             operationName: requestContext.operationName,
                                             variableValues: requestContext.request.variables,
-                                            contextValue: requestContext.contextValue,
+                                            contextValue: bgContext,
                                         }),
                                     )
                                     .then((result) => {
-                                        if (result.data && !result.errors?.length) {
+                                        if (result.data && !result.errors?.length && !bgContext.skipResponseCache) {
                                             const refreshedAt = now();
                                             setCacheEntry(key, {
                                                 data: result.data,
@@ -402,10 +406,12 @@ export function createApolloEdgePlugin(
                                 return {
                                     http: {
                                         status: undefined,
-                                        headers: new HeaderMap([
-                                            ['cache-control', cacheControl],
-                                            ['x-cache', 'HIT'],
-                                        ]),
+                                        headers: outcome.cacheable
+                                            ? new HeaderMap([
+                                                  ['cache-control', cacheControl],
+                                                  ['x-cache', 'HIT'],
+                                              ])
+                                            : new HeaderMap([['cache-control', 'no-store']]),
                                     },
                                     body: {
                                         kind: 'single',
@@ -462,7 +468,11 @@ export function createApolloEdgePlugin(
                             return;
                         }
 
-                        outcome = { kind: 'data', data: singleResult.data };
+                        const cacheable = !requestContext.contextValue?.skipResponseCache;
+                        outcome = { kind: 'data', data: singleResult.data, cacheable };
+                        if (!cacheable) {
+                            return;
+                        }
                         const currentTime = now();
                         setCacheEntry(cacheCandidate.key, {
                             data: singleResult.data,

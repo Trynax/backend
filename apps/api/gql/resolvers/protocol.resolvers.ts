@@ -4,10 +4,21 @@ import { protocolService } from '../../../../modules/protocol/protocol.service';
 const protocolResolvers: Resolvers = {
     Query: {
         protocolMetricsChain: async (parent, { chain }, context) => {
-            return protocolService.getMetrics(chain);
+            const metrics = await protocolService.getMetrics(chain);
+            if (Number(metrics.poolCount) === 0) {
+                context.skipResponseCache = true;
+            }
+            return metrics;
         },
         protocolMetricsAggregated: async (parent, { chains }, context) => {
-            return protocolService.getAggregatedMetrics(chains);
+            const metrics = await protocolService.getAggregatedMetrics(chains);
+            if (
+                Number(metrics.poolCount) === 0 ||
+                metrics.chains.some((chainMetrics) => Number(chainMetrics.poolCount) === 0)
+            ) {
+                context.skipResponseCache = true;
+            }
+            return metrics;
         },
     },
 };

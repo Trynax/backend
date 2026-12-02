@@ -77,4 +77,17 @@ describe('ContentController', () => {
         expect(mockSyncTokenContentData).toHaveBeenCalledWith(['BASE']);
         expect(mockSyncErc4626Tokens).toHaveBeenCalledWith(mockViemClient, 'BASE');
     });
+
+    it('rejects missing or unconfigured chains in reloadAllTokenTypes before deleting anything', async () => {
+        await expect(ContentController().reloadAllTokenTypes(undefined as any)).rejects.toThrow(
+            /Invalid or unconfigured chain/,
+        );
+        await expect(ContentController().reloadAllTokenTypes('POLYGON' as any)).rejects.toThrow(
+            /Invalid or unconfigured chain/,
+        );
+
+        expect(mockTokenTypeDeleteMany).not.toHaveBeenCalled();
+        expect(mockSyncTokenContentData).not.toHaveBeenCalled();
+        expect(mockSyncErc4626Tokens).not.toHaveBeenCalled();
+    });
 });
