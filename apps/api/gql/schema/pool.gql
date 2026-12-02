@@ -39,38 +39,6 @@ extend type Query {
     poolEvents(first: Int, skip: Int, where: GqlPoolEventsFilter): [GqlPoolEvent!]!
 }
 
-extend type Mutation {
-    poolSyncAllPoolsFromSubgraph(chain: GqlChain!): [String!]!
-    poolUpdateLiquidityValuesForAllPools(chain: GqlChain!): String!
-    poolReloadAllPoolAprs(chain: GqlChain!): String!
-    poolLoadSnapshotsForPools(poolId: String!, chain: GqlChain!): String!
-    poolLoadOnChainDataForAllPools(chains: [GqlChain!]!): [GqlPoolMutationResult!]!
-    poolReloadPools(chains: [GqlChain!]!): [GqlPoolMutationResult!]!
-    poolReloadSwaps(chain: GqlChain!, poolId: String!): String!
-}
-
-"""
-Result of the poolReloadPools mutation
-"""
-type GqlPoolMutationResult {
-    """
-    The type of pools that were reloaded.
-    """
-    type: String!
-    """
-    The chain that was reloaded.
-    """
-    chain: GqlChain!
-    """
-    Whether it was successful or not.
-    """
-    success: Boolean!
-    """
-    The error message
-    """
-    error: String
-}
-
 """
 The pool schema returned for poolGetPools (pool list query)
 """

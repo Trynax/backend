@@ -110,4 +110,22 @@ describe('apolloProtection', () => {
 
         expect(result.errors?.[0]?.extensions?.stacktrace).toBeUndefined();
     });
+
+    it('rejects mutations and subscriptions during validation with 400 GRAPHQL_VALIDATION_FAILED', async () => {
+        await expectRejected(
+            'mutation { __typename }',
+            'GRAPHQL_VALIDATION_FAILED',
+            /not configured to execute mutation/i,
+        );
+        await expectRejected(
+            'mutation { protocolCacheMetrics(chain: SEPOLIA) }',
+            'GRAPHQL_VALIDATION_FAILED',
+            /not configured to execute mutation/i,
+        );
+        await expectRejected(
+            'subscription { __typename }',
+            'GRAPHQL_VALIDATION_FAILED',
+            /not configured to execute subscription/i,
+        );
+    });
 });

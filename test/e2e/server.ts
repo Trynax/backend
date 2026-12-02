@@ -1,6 +1,5 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import {
-    ADMIN_API_KEY,
     DATABASE_URL,
     HEALTH_URL,
     PORT,
@@ -75,7 +74,6 @@ async function start(app: AppProcess): Promise<void> {
             ...process.env,
             PORT: String(app.port),
             NODE_ENV: 'test',
-            ADMIN_API_KEY,
             DATABASE_URL,
             APOLLO_SCHEMA_REPORTING: 'false',
             ...app.env,

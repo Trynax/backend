@@ -1,4 +1,0 @@
-extend type Mutation {
-    userInitWalletBalancesForAllPools(chain: GqlChain!): String!
-    userSyncChangedWalletBalancesForAllPools(chain: GqlChain!): String!
-}

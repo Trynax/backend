@@ -128,14 +128,7 @@ bun run task update-prices 11155111
 
 `bun run task sync-current-prices 11155111` copies current prices from api.frontier.fi into the local database.
 
-Admin mutations need the `AdminApiKey` header:
-
-```sh
-curl http://localhost:4000/graphql \
-    -H 'Content-Type: application/json' \
-    -H "AdminApiKey: $(grep '^ADMIN_API_KEY=' .env | cut -d '=' -f2)" \
-    -d '{"query":"mutation { poolSyncAllPoolsFromSubgraph(chain: SEPOLIA) }"}'
-```
+The GraphQL API is read-only (queries only, no mutations). Built images can run the same tasks with `node dist/tasks/index.js <job> <chainId>`.
 
 ## Tests
 
@@ -155,7 +148,7 @@ Work merges into `main`. The Release workflow opens a pull request from `main` t
 
 The spec runs the public `api`, an internal `sor` service for swap quotes, a `worker` that runs the scheduler and the jobs, and a `migrate` job before each deployment, all from that one image. It also forwards component runtime logs to Better Stack (`log_destinations` via `LOGTAIL_TOKEN`) and sets alerts for failed deployments and domains, and for the CPU, memory and restarts of each component. They email the team's contact address. Every deploy applies the whole file, so settings changed in the dashboard are lost on the next deploy. Change them in the file instead.
 
-The secrets are in the `production` GitHub environment, which only the `production` branch can use. The spec refers to each one by name, as in `'${ADMIN_API_KEY}'`, and the action fills in the values. The workflow stops before deploying if a value the spec uses is missing, since an empty value would replace the live one.
+The secrets are in the `production` GitHub environment, which only the `production` branch can use. The spec refers to each one by name, as in `'${DRPC_API_KEY}'`, and the action fills in the values. The workflow stops before deploying if a value the spec uses is missing, since an empty value would replace the live one.
 
 - To add a secret, create it in the environment, reference it in `.do/prod.yaml`, and add it to the `env` of the `deploy` job in `.github/workflows/deploy.yml`.
 - To rotate one, update it and re-run the latest Deploy workflow run.

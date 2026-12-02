@@ -3,10 +3,6 @@ extend type Query {
     protocolMetricsAggregated(chains: [GqlChain!]!): GqlProtocolMetricsAggregated!
 }
 
-extend type Mutation {
-    protocolCacheMetrics(chain: GqlChain!): String!
-}
-
 type GqlProtocolMetricsAggregated {
     totalLiquidity: BigDecimal!
     totalSwapVolume: BigDecimal!

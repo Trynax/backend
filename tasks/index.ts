@@ -5,8 +5,9 @@ import {
     TokenController,
     TokenYieldsController,
 } from '../modules/controllers';
+import { AprsController } from '../modules/controllers/aprs-controller';
 import { chainIdToChain } from '../config/chain-id-to-chain';
-import { Chain, PrismaLastBlockSyncedCategory } from '@prisma/client';
+import { Chain, PrismaLastBlockSyncedCategory, PrismaTokenTypeOption } from '@prisma/client';
 import { upsertLastSyncedBlock } from '../modules/actions/last-synced-block';
 import { prisma } from '../prisma/prisma-client';
 import { request, gql } from 'graphql-request';
@@ -15,16 +16,18 @@ import { AprService } from '../modules/aprs';
 import { PricingService } from '../modules/pricing';
 import { ContentController } from '../modules/content/content-controller';
 import { UserBalancesController } from '../modules/user/user-balances-controller';
+import { tokenService } from '../modules/token/token.service';
 
 // Price seeding copies from the deployed API, so a local database starts with production prices.
 const PRICE_SOURCE_API = 'https://api.frontier.fi/graphql';
 
 /**
- * Used to run jobs or mutations locally from the command line
- * e.g. `bun run task sync-pools-v3 11155111`
+ * Used to run sync and maintenance tasks from the command line:
+ * - Locally: `bun run task sync-pools-v3 11155111`
+ * - Compiled: `node dist/tasks/index.js sync-pools-v3 11155111`
  *
  * @param job
- * @param chain
+ * @param chainId
  * @returns
  */
 async function run(job: string = process.argv[2], chainId: string = process.argv[3]) {
@@ -35,6 +38,9 @@ async function run(job: string = process.argv[2], chainId: string = process.argv
     if (job === 'reload-pools-v3') {
         await upsertLastSyncedBlock(chain, PrismaLastBlockSyncedCategory.ADD_POOLS_V3, 0);
         return PoolController().addPoolsV3(chain, false);
+    } else if (job === 'reload-pools-onchain-v3') {
+        await upsertLastSyncedBlock(chain, PrismaLastBlockSyncedCategory.POOLS_V3, 0);
+        return PoolController().syncPoolsV3(chain);
     } else if (job === 'sor-sync-v3') {
         console.log('Syncing V3 pools');
         await upsertLastSyncedBlock(chain, PrismaLastBlockSyncedCategory.ADD_POOLS_V3, 0);
@@ -63,12 +69,21 @@ async function run(job: string = process.argv[2], chainId: string = process.argv
         return ContentController().syncTokenContentData();
     } else if (job === 'sync-pools-v3') {
         return PoolController().syncPoolsV3(chain);
+    } else if (job === 'update-liquidity-for-all-pools') {
+        return PoolController().updateLiquidityValuesForAllPools(chain);
     } else if (job === 'update-liquidity-for-inactive-pools') {
         return PoolController().updateLiquidityValuesForInactivePools(chain);
     } else if (job === 'sync-join-exits-v3') {
         return EventController().syncJoinExitsV3(chain);
     } else if (job === 'sync-snapshots') {
         return SnapshotsController().syncSnapshots(chain);
+    } else if (job === 'reload-pool-snapshots') {
+        const poolId = process.argv[4];
+        if (!poolId) {
+            throw new Error('Usage: reload-pool-snapshots <chainId> <poolId>');
+        }
+        await SnapshotsController().reloadSnapshotsForPool(poolId, chain);
+        return 'OK';
     } else if (job === 'sync-swaps-v3') {
         return EventController().syncSwapsV3(chain);
     } else if (job === 'update-volume-and-fees') {
@@ -92,8 +107,21 @@ async function run(job: string = process.argv[2], chainId: string = process.argv
     } else if (job === 'sync-hook-data') {
         return PoolController().syncHookData(chain);
     } else if (job === 'reload-pool-aprs') {
-        const aprService = new AprService();
-        return aprService.reloadAprs(chain);
+        await AprsController().reloadAprsAndIncentivizedCategory(chain);
+        return 'OK';
+    } else if (job === 'reload-all-token-types') {
+        await ContentController().reloadAllTokenTypes(chain);
+        return 'OK';
+    } else if (job === 'delete-token-type') {
+        const tokenAddress = process.argv[4];
+        const type = process.argv[5] as PrismaTokenTypeOption | undefined;
+        if (!tokenAddress || !type || !Object.values(PrismaTokenTypeOption).includes(type)) {
+            throw new Error(
+                `Usage: delete-token-type <chainId> <tokenAddress> <${Object.values(PrismaTokenTypeOption).join('|')}>`,
+            );
+        }
+        await tokenService.deleteTokenType({ tokenAddress, type }, chain);
+        return 'OK';
     } else if (job === 'update-pool-aprs') {
         const aprService = new AprService();
         const chain = chainIdToChain[chainId];

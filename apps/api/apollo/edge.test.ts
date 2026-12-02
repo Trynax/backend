@@ -52,7 +52,7 @@ describe('apolloEdgePlugin', () => {
                     variables,
                     http: { method: 'POST', headers: new HeaderMap(headers), search: '', body: {} },
                 },
-                { contextValue: { adminApiKey: null, req: {} as ResolverContext['req'] } },
+                { contextValue: { req: {} as ResolverContext['req'] } },
             );
             if (response.body.kind !== 'single') throw new Error('Expected a single result');
             return {
@@ -247,47 +247,8 @@ describe('apolloEdgePlugin', () => {
         await failServer.server.stop();
     });
 
-    it('decouples post-mutation reads from pre-mutation in-flight work and prevents stale refills', async () => {
-        let resolveFirst!: (val: number) => void;
-        let count = 0;
-        const poolGetPoolsCount = vi.fn(() => {
-            count += 1;
-            if (count === 1) {
-                return new Promise<number>((resolve) => {
-                    resolveFirst = resolve;
-                });
-            }
-            return 2;
-        });
-
-        const { server, run } = await createTestServer({
-            Query: { poolGetPoolsCount },
-            Mutation: { tokenSyncTokenDefinitions: () => 'ok' },
-        });
-
-        const preMutationLeader = run('{ poolGetPoolsCount }');
-        const preMutationFollower = run('{ poolGetPoolsCount }');
-        await new Promise((resolve) => setTimeout(resolve, 10));
-        expect(poolGetPoolsCount).toHaveBeenCalledTimes(1);
-
-        const mutationRes = await run('mutation { tokenSyncTokenDefinitions }');
-        expect(mutationRes.errors).toBeUndefined();
-
-        // Five post-mutation reads issued immediately do not wait for preMutationLeader and share 1 fresh call
-        const postMutationReads = await Promise.all(Array.from({ length: 5 }, () => run('{ poolGetPoolsCount }')));
-        expect(poolGetPoolsCount).toHaveBeenCalledTimes(2);
-        expect(postMutationReads.every((r) => r.data?.poolGetPoolsCount === 2)).toBe(true);
-        expect(postMutationReads.filter((r) => r.headers.get('x-cache') === 'MISS')).toHaveLength(1);
-        expect(postMutationReads.filter((r) => r.headers.get('x-cache') === 'HIT')).toHaveLength(4);
-
-        // Completing the stale pre-mutation load returns to its leader, while its follower sees the fresh cached data
-        resolveFirst(1);
-        const [staleLeaderRes, replayedFollowerRes] = await Promise.all([preMutationLeader, preMutationFollower]);
-        expect(staleLeaderRes.data).toEqual({ poolGetPoolsCount: 1 });
-        expect(replayedFollowerRes.data).toEqual({ poolGetPoolsCount: 2 });
-        expect(poolGetPoolsCount).toHaveBeenCalledTimes(2);
-
-        await server.stop();
+    it('exposes a strictly read-only schema with no Mutation root type', () => {
+        expect(buildSchema(schema).getMutationType()).toBeUndefined();
     });
 
     it('evicts oldest entries when maxCacheBytes is exceeded and keeps keys fixed-length', async () => {
@@ -315,7 +276,7 @@ describe('apolloEdgePlugin', () => {
         const run = async (query: string, variables?: Record<string, unknown>) => {
             const response = await server.executeOperation(
                 { query, variables, http: { method: 'POST', headers: new HeaderMap(), search: '', body: {} } },
-                { contextValue: { adminApiKey: null, req: {} as ResolverContext['req'] } },
+                { contextValue: { req: {} as ResolverContext['req'] } },
             );
             if (response.body.kind !== 'single') throw new Error('Expected single result');
             return { headers: response.http.headers, ...response.body.singleResult };

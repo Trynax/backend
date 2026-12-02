@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { logger } from '../../../modules/common/logger';
 import { schema } from '../gql/generated-schema-ast';
 import { ResolverContext } from '../gql/resolver-context';
+import { apolloProtection } from './armor';
 import { apolloErrorLoggerPlugin } from './error-logger';
 
 describe('apolloErrorLoggerPlugin', () => {
@@ -15,6 +16,7 @@ describe('apolloErrorLoggerPlugin', () => {
         const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
         const failure = new Error('database connection reset');
 
+        const protection = apolloProtection();
         const server = new ApolloServer<ResolverContext>({
             typeDefs: schema,
             resolvers: {
@@ -27,19 +29,24 @@ describe('apolloErrorLoggerPlugin', () => {
                     },
                 },
             },
-            plugins: [apolloErrorLoggerPlugin],
+            ...protection,
+            plugins: [...protection.plugins, apolloErrorLoggerPlugin],
         });
         await server.start();
 
         await server.executeOperation(
             { query: 'query GetMissing { poolGetPool(id: "0x1", chain: SEPOLIA) { id } }' },
-            { contextValue: { adminApiKey: null, req: {} as ResolverContext['req'] } },
+            { contextValue: { req: {} as ResolverContext['req'] } },
+        );
+        await server.executeOperation(
+            { query: 'mutation { protocolCacheMetrics(chain: SEPOLIA) }' },
+            { contextValue: { req: {} as ResolverContext['req'] } },
         );
         expect(errorSpy).not.toHaveBeenCalled();
 
         await server.executeOperation(
             { query: 'query CountPools { poolGetPoolsCount }' },
-            { contextValue: { adminApiKey: null, req: {} as ResolverContext['req'] } },
+            { contextValue: { req: {} as ResolverContext['req'] } },
         );
         expect(errorSpy).toHaveBeenCalledWith('GraphQL execution error', {
             operationName: 'CountPools',

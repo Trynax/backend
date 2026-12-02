@@ -54,7 +54,6 @@ jobs:
         # Filled into the placeholders of .do/prod.yaml by the deploy action.
         env:
             IMAGE_DIGEST: ${{ needs.build.outputs.digest }}
-            ADMIN_API_KEY: ${{ secrets.ADMIN_API_KEY }}
             DRPC_API_KEY: ${{ secrets.DRPC_API_KEY }}
             COINGECKO_API_KEY: ${{ secrets.COINGECKO_API_KEY }}
             MERKL_API_KEY: ${{ secrets.MERKL_API_KEY }}

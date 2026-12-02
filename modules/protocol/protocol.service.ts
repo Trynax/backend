@@ -7,6 +7,7 @@ import { GqlProtocolMetricsAggregated, GqlProtocolMetricsChain } from '../../app
 import config from '../../config';
 
 export const PROTOCOL_METRICS_CACHE_KEY = `protocol:metrics`;
+const PROTOCOL_METRICS_TTL_MS = 5 * 60 * 1000;
 
 export class ProtocolService {
     private cache = new Cache<string, GqlProtocolMetricsChain>();
@@ -124,7 +125,9 @@ export class ProtocolService {
             numLiquidityProviders: `${holdersQueryResponse._sum.holdersCount || '0'}`,
         };
 
-        this.cache.put(`${PROTOCOL_METRICS_CACHE_KEY}:${chain}`, protocolData, 60 * 30 * 1000);
+        if (poolCount > 0) {
+            this.cache.put(`${PROTOCOL_METRICS_CACHE_KEY}:${chain}`, protocolData, PROTOCOL_METRICS_TTL_MS);
+        }
 
         return protocolData;
     }

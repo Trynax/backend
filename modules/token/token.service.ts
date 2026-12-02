@@ -17,7 +17,6 @@ import {
     GqlPriceRateProviderData,
     GqlToken,
     GqlTokenChartDataRange,
-    MutationTokenDeleteTokenTypeArgs,
     QueryTokenGetTokensArgs,
 } from '../../apps/api/gql/generated-schema';
 import { createHash } from 'node:crypto';
@@ -446,11 +445,14 @@ export class TokenService {
         return this.tokenPriceService.purgeOldTokenPricesForAllChains();
     }
 
-    public async deleteTokenType({ tokenAddress, type }: MutationTokenDeleteTokenTypeArgs, chain: Chain) {
+    public async deleteTokenType(
+        { tokenAddress, type }: { tokenAddress: string; type: PrismaTokenTypeOption },
+        chain: Chain,
+    ) {
         await prisma.prismaTokenType.delete({
             where: {
                 tokenAddress_type_chain: {
-                    tokenAddress,
+                    tokenAddress: normalizeAddress(tokenAddress),
                     type,
                     chain,
                 },

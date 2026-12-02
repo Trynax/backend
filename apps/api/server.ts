@@ -67,8 +67,6 @@ const configureApolloServer = async (
         plugins.push(
             ApolloServerPluginUsageReporting({
                 sendVariableValues: { all: true },
-                // Apollo only drops authorization and cookie headers on its own.
-                sendHeaders: { exceptNames: ['AdminApiKey'] },
             }),
         );
     }
