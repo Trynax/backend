@@ -38,7 +38,6 @@ jobs:
               env:
                   PORT: 4000
                   NODE_ENV: development
-                  ADMIN_API_KEY: ci
               run: bunx prisma generate --schema prisma/schema && bun run generate
             - name: Run unit tests
               run: bun run test -- run

@@ -1,13 +1,7 @@
 import { GqlChain, GqlHistoricalTokenPrice, Resolvers } from '../generated-schema';
 import _ from 'lodash';
-import { isAdminRoute } from '../../../../modules/auth/auth-context';
-import { logger } from '../../../../modules/common/logger';
 import { tokenService } from '../../../../modules/token/token.service';
 import moment from 'moment';
-import { TokenController } from '../../../../modules/controllers/token-controller';
-import { PricingService } from '../../../../modules/pricing';
-import { ContentController } from '../../../../modules/content/content-controller';
-import { backfillEventPricesForChains } from '../../../../modules/actions/pool/backfill-event-prices';
 
 const resolvers: Resolvers = {
     Query: {
@@ -77,63 +71,6 @@ const resolvers: Resolvers = {
                 timestamp: item.timestamp,
                 price: `${item.price}`,
             }));
-        },
-    },
-    Mutation: {
-        tokenReloadTokenPrices: async (_parent, { chains }, context) => {
-            isAdminRoute(context);
-
-            const service = new PricingService(chains);
-            await service.updatePricesForChains(chains);
-            try {
-                await backfillEventPricesForChains(chains);
-            } catch (error) {
-                logger.error('Failed to backfill pool event prices after admin price reload', { chains, err: error });
-            }
-            tokenService.invalidateTokenCaches();
-
-            return true;
-        },
-        tokenSyncTokenDefinitions: async (_parent, {}, context) => {
-            isAdminRoute(context);
-
-            await ContentController().syncTokenContentData();
-            tokenService.invalidateTokenCaches();
-
-            return 'success';
-        },
-        tokenDeleteTokenType: async (_parent, args, context) => {
-            isAdminRoute(context);
-
-            await tokenService.deleteTokenType(args, args.chain);
-
-            return 'success';
-        },
-        tokenReloadAllTokenTypes: async (_parent, { chain }, context) => {
-            isAdminRoute(context);
-
-            await ContentController().reloadAllTokenTypes(chain);
-            tokenService.invalidateTokenCaches();
-
-            return 'success';
-        },
-        tokenReloadErc4626Tokens: async (_parent, { chains }, context) => {
-            isAdminRoute(context);
-
-            const result: { type: string; chain: GqlChain; success: boolean; error: string | undefined }[] = [];
-
-            for (const chain of chains) {
-                try {
-                    await TokenController().syncErc4626Tokens(chain);
-                    result.push({ type: 'v3', chain, success: true, error: undefined });
-                } catch (e) {
-                    result.push({ type: 'v3', chain, success: false, error: `${e}` });
-                    logger.error('Admin token type reload failed', { chain, err: e });
-                }
-            }
-            tokenService.invalidateTokenCaches();
-
-            return result;
         },
     },
 };

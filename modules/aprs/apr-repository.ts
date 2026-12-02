@@ -203,6 +203,9 @@ export class AprRepository {
      * Delete all APR items for a chain
      */
     async deleteAllPoolAprItems(chain: Chain): Promise<void> {
+        if (!chain || !Object.values(Chain).includes(chain)) {
+            throw new Error(`Invalid chain: ${String(chain)}`);
+        }
         await prisma.prismaPoolAprItem.deleteMany({ where: { chain } });
     }
 }

@@ -15,10 +15,9 @@ RUN bun install --frozen-lockfile
 
 COPY . .
 # GraphQL clients are gitignored, so codegen runs here. Subgraph outputs are
-# introspected from the Sepolia URLs. apps/env.ts also requires an admin key: its placeholder
-# goes on the command, because BuildKit flags ENV names that look like secrets.
+# introspected from the Sepolia URLs.
 RUN bunx prisma generate --schema prisma/schema \
-    && ADMIN_API_KEY=build bun run generate \
+    && bun run generate \
     && bun run build
 
 # production node_modules only (keeps the prisma CLI for the pre-deploy migrate job)

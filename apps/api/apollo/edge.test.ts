@@ -1,14 +1,20 @@
 import { ApolloServer, HeaderMap } from '@apollo/server';
 import { buildSchema, GraphQLEnumType } from 'graphql';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import config from '../../../config';
+import { protocolService } from '../../../modules/protocol/protocol.service';
 import { schema } from '../gql/generated-schema-ast';
 import { ResolverContext } from '../gql/resolver-context';
+import protocolResolvers from '../gql/resolvers/protocol.resolvers';
 import { apolloEdgePlugin, CACHE_RULES, createApolloEdgePlugin, EdgePluginOptions, RATE_LIMIT_WINDOW_MS } from './edge';
 
 const QUOTE_ARGS = 'chain: SEPOLIA, tokenIn: "0x1", tokenOut: "0x2", swapType: EXACT_IN, swapAmount: "1"';
 
 describe('apolloEdgePlugin', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
     it('gives every query in the schema exactly one cache rule', () => {
         const queries = Object.keys(buildSchema(schema).getQueryType()!.getFields()).sort();
         const cached = CACHE_RULES.flatMap((rule) => rule.queries);
@@ -52,7 +58,7 @@ describe('apolloEdgePlugin', () => {
                     variables,
                     http: { method: 'POST', headers: new HeaderMap(headers), search: '', body: {} },
                 },
-                { contextValue: { adminApiKey: null, req: {} as ResolverContext['req'] } },
+                { contextValue: { req: {} as ResolverContext['req'] } },
             );
             if (response.body.kind !== 'single') throw new Error('Expected a single result');
             return {
@@ -247,45 +253,59 @@ describe('apolloEdgePlugin', () => {
         await failServer.server.stop();
     });
 
-    it('decouples post-mutation reads from pre-mutation in-flight work and prevents stale refills', async () => {
-        let resolveFirst!: (val: number) => void;
-        let count = 0;
-        const poolGetPoolsCount = vi.fn(() => {
-            count += 1;
-            if (count === 1) {
-                return new Promise<number>((resolve) => {
-                    resolveFirst = resolve;
-                });
-            }
-            return 2;
+    it('exposes a strictly read-only schema with no Mutation root type', () => {
+        expect(buildSchema(schema).getMutationType()).toBeUndefined();
+    });
+
+    it('does not cache empty protocol metrics responses or overwrite cached metrics during SWR', async () => {
+        let currentTime = 1_000_000;
+        const makeMetrics = (poolCount: string, totalLiquidity: string) => ({
+            chainId: '11155111',
+            poolCount,
+            totalLiquidity,
+            totalSwapVolume: '0',
+            totalSwapFee: '0',
+            swapFee24h: '0',
+            swapVolume24h: '0',
+            yieldCapture24h: '0',
+            surplus24h: '0',
+            numLiquidityProviders: '0',
         });
 
-        const { server, run } = await createTestServer({
-            Query: { poolGetPoolsCount },
-            Mutation: { tokenSyncTokenDefinitions: () => 'ok' },
-        });
+        const getMetricsSpy = vi
+            .spyOn(protocolService, 'getMetrics')
+            .mockResolvedValueOnce(makeMetrics('0', '0'))
+            .mockResolvedValueOnce(makeMetrics('2', '1234'))
+            .mockResolvedValueOnce(makeMetrics('0', '0'));
 
-        const preMutationLeader = run('{ poolGetPoolsCount }');
-        const preMutationFollower = run('{ poolGetPoolsCount }');
-        await new Promise((resolve) => setTimeout(resolve, 10));
-        expect(poolGetPoolsCount).toHaveBeenCalledTimes(1);
+        const { server, run } = await createTestServer(
+            { Query: protocolResolvers.Query as Record<string, (...args: unknown[]) => unknown> },
+            { now: () => currentTime },
+        );
 
-        const mutationRes = await run('mutation { tokenSyncTokenDefinitions }');
-        expect(mutationRes.errors).toBeUndefined();
+        // Even when the client omits poolCount from the selection set, an empty metrics response is not cached.
+        const empty = await run('{ protocolMetricsChain(chain: SEPOLIA) { totalLiquidity } }');
+        expect(empty.errors).toBeUndefined();
+        expect(empty.data).toEqual({ protocolMetricsChain: { totalLiquidity: '0' } });
+        expect(empty.headers.get('x-cache')).toBeUndefined();
+        expect(empty.headers.get('cache-control')).toBe('no-store');
 
-        // Five post-mutation reads issued immediately do not wait for preMutationLeader and share 1 fresh call
-        const postMutationReads = await Promise.all(Array.from({ length: 5 }, () => run('{ poolGetPoolsCount }')));
-        expect(poolGetPoolsCount).toHaveBeenCalledTimes(2);
-        expect(postMutationReads.every((r) => r.data?.poolGetPoolsCount === 2)).toBe(true);
-        expect(postMutationReads.filter((r) => r.headers.get('x-cache') === 'MISS')).toHaveLength(1);
-        expect(postMutationReads.filter((r) => r.headers.get('x-cache') === 'HIT')).toHaveLength(4);
+        // Once pools exist, the immediate next request reads fresh data and caches it.
+        const populated = await run('{ protocolMetricsChain(chain: SEPOLIA) { totalLiquidity } }');
+        expect(populated.data).toEqual({ protocolMetricsChain: { totalLiquidity: '1234' } });
+        expect(populated.headers.get('x-cache')).toBe('MISS');
+        expect(getMetricsSpy).toHaveBeenCalledTimes(2);
 
-        // Completing the stale pre-mutation load returns to its leader, while its follower sees the fresh cached data
-        resolveFirst(1);
-        const [staleLeaderRes, replayedFollowerRes] = await Promise.all([preMutationLeader, preMutationFollower]);
-        expect(staleLeaderRes.data).toEqual({ poolGetPoolsCount: 1 });
-        expect(replayedFollowerRes.data).toEqual({ poolGetPoolsCount: 2 });
-        expect(poolGetPoolsCount).toHaveBeenCalledTimes(2);
+        // Inside the SWR window (t + 70s), a background refresh returning empty metrics must not overwrite the cache.
+        currentTime += 70_000;
+        const stale = await run('{ protocolMetricsChain(chain: SEPOLIA) { totalLiquidity } }');
+        expect(stale.data).toEqual({ protocolMetricsChain: { totalLiquidity: '1234' } });
+        expect(stale.headers.get('x-cache')).toBe('STALE');
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(getMetricsSpy).toHaveBeenCalledTimes(3);
+
+        const stillPopulated = await run('{ protocolMetricsChain(chain: SEPOLIA) { totalLiquidity } }');
+        expect(stillPopulated.data).toEqual({ protocolMetricsChain: { totalLiquidity: '1234' } });
 
         await server.stop();
     });
@@ -315,7 +335,7 @@ describe('apolloEdgePlugin', () => {
         const run = async (query: string, variables?: Record<string, unknown>) => {
             const response = await server.executeOperation(
                 { query, variables, http: { method: 'POST', headers: new HeaderMap(), search: '', body: {} } },
-                { contextValue: { adminApiKey: null, req: {} as ResolverContext['req'] } },
+                { contextValue: { req: {} as ResolverContext['req'] } },
             );
             if (response.body.kind !== 'single') throw new Error('Expected single result');
             return { headers: response.http.headers, ...response.body.singleResult };

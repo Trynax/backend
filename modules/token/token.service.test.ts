@@ -232,10 +232,7 @@ describe('TokenService single-flight and cache consolidation', () => {
         const before = await service.getTokenDefinitions({ chains: ['SEPOLIA'] });
         expect(before[0].types).toEqual(['WHITE_LISTED']);
 
-        await service.deleteTokenType(
-            { tokenAddress: token.address, type: 'WHITE_LISTED', chain: 'SEPOLIA' },
-            'SEPOLIA',
-        );
+        await service.deleteTokenType({ tokenAddress: token.address, type: 'WHITE_LISTED' }, 'SEPOLIA');
         expect(deleteSpy).toHaveBeenCalledTimes(1);
 
         const after = await service.getTokenDefinitions({ chains: ['SEPOLIA'] });

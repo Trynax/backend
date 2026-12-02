@@ -1,4 +1,5 @@
 import { ApolloArmor } from '@escape.tech/graphql-armor';
+import { GraphQLError, OperationTypeNode, ValidationRule } from 'graphql';
 
 /**
  * Enforced by graphql-js through Apollo's `parseOptions` and in the lower-case middleware.
@@ -6,6 +7,22 @@ import { ApolloArmor } from '@escape.tech/graphql-armor';
  * turns every syntax error into a 500 too.
  */
 export const MAX_TOKENS = 1_000;
+
+/**
+ * Rejects non-query operations during validation so Apollo returns 400 GRAPHQL_VALIDATION_FAILED
+ * instead of reaching execution and surfacing an INTERNAL_SERVER_ERROR on a query-only schema.
+ */
+const readOnlyOperationsRule: ValidationRule = (context) => ({
+    OperationDefinition(node) {
+        if (node.operation !== OperationTypeNode.QUERY) {
+            context.reportError(
+                new GraphQLError(`Schema is not configured to execute ${node.operation} operation.`, {
+                    nodes: node,
+                }),
+            );
+        }
+    },
+});
 
 /**
  * Limits on a single operation. The frontend's largest operation, GetPool, measures depth 12,
@@ -23,5 +40,10 @@ const armor = new ApolloArmor({
 
 /** Apollo Server options that apply the limits. Also turns off batching and stack traces in errors. */
 export function apolloProtection() {
-    return { ...armor.protect(), parseOptions: { maxTokens: MAX_TOKENS } };
+    const protection = armor.protect();
+    return {
+        ...protection,
+        validationRules: [...(protection.validationRules ?? []), readOnlyOperationsRule],
+        parseOptions: { maxTokens: MAX_TOKENS },
+    };
 }

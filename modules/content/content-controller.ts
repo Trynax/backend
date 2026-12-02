@@ -38,6 +38,10 @@ export function ContentController() {
             }
         },
         async reloadAllTokenTypes(chain: Chain) {
+            if (!chain || !Object.hasOwn(config, chain)) {
+                throw new Error(`Invalid or unconfigured chain: ${String(chain)}`);
+            }
+
             await prisma.prismaTokenType.deleteMany({
                 where: {
                     chain,

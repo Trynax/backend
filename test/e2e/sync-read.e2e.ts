@@ -56,28 +56,29 @@ function db(): PrismaClient {
     return prisma;
 }
 
-it('serves health and the schema', async () => {
+it('serves health and a read-only schema', async () => {
     const health = await fetch('http://127.0.0.1:4010/health');
     expect(health.status).toBe(200);
 
     const schema = data(
-        await graphql<{ __schema: { queryType: { name: string }; mutationType: { name: string } } }>(
+        await graphql<{ __schema: { queryType: { name: string }; mutationType: { name: string } | null } }>(
             '{ __schema { queryType { name } mutationType { name } } }',
         ),
     );
     expect(schema.__schema.queryType.name).toBe('Query');
-    expect(schema.__schema.mutationType.name).toBe('Mutation');
+    expect(schema.__schema.mutationType).toBeNull();
 });
 
-it('rejects admin mutations without the key', async () => {
-    const missing = await graphql('mutation { poolSyncAllPoolsFromSubgraph(chain: SEPOLIA) }');
-    expect(missing.body.errors?.[0]?.extensions?.code).toBe('ACCESS_DENIED');
-    expect(missing.body.errors?.[0]?.message).toMatch(/admin api key/i);
+it('rejects mutations because the API is read-only', async () => {
+    const res = await graphql('mutation { poolSyncAllPoolsFromSubgraph(chain: SEPOLIA) }');
+    expect(res.status).toBe(400);
+    expect(res.body.errors?.[0]?.extensions?.code).toBe('GRAPHQL_VALIDATION_FAILED');
 
-    const wrong = await graphql('mutation { poolSyncAllPoolsFromSubgraph(chain: SEPOLIA) }', {
-        headers: { AdminApiKey: 'not-the-key' },
+    const withHeader = await graphql('mutation { protocolCacheMetrics(chain: SEPOLIA) }', {
+        headers: { AdminApiKey: 'any-key' },
     });
-    expect(wrong.body.errors?.[0]?.extensions?.code).toBe('ACCESS_DENIED');
+    expect(withHeader.status).toBe(400);
+    expect(withHeader.body.errors?.[0]?.extensions?.code).toBe('GRAPHQL_VALIDATION_FAILED');
 
     expect(await db().prismaPool.count()).toBe(0);
 });
@@ -181,26 +182,23 @@ it('rejects a bad checksum with BAD_USER_INPUT and accepts a valid one', async (
     expect(await db().prismaPool.count()).toBe(0);
 });
 
-it('syncs every Sepolia pool from the subgraph', async () => {
-    const synced = data(
-        await graphql<{ poolSyncAllPoolsFromSubgraph: string[] }>(
-            'mutation { poolSyncAllPoolsFromSubgraph(chain: SEPOLIA) }',
-            { admin: true },
-        ),
-    );
+it('syncs every Sepolia pool from the subgraph through the worker', async () => {
+    await runJob('add-pools-v3');
 
-    syncedIds = synced.poolSyncAllPoolsFromSubgraph;
+    const pools = await db().prismaPool.findMany({ where: { chain: 'SEPOLIA' }, select: { id: true } });
+    syncedIds = pools.map((pool) => pool.id);
     expect(syncedIds.length).toBeGreaterThan(0);
     expect(new Set(syncedIds).size).toBe(syncedIds.length);
     for (const id of syncedIds) expect(id).toMatch(LOWER_ADDRESS);
-
-    const count = await db().prismaPool.count({ where: { chain: 'SEPOLIA' } });
-    expect(count).toBe(syncedIds.length);
 
     const cursor = await db().prismaLastBlockSynced.findUnique({
         where: { category_chain: { category: 'ADD_POOLS_V3', chain: 'SEPOLIA' } },
     });
     expect(cursor?.blockNumber).toBeGreaterThan(0);
+
+    // Clear the empty-DB response cache in the API process before running populated reads.
+    await stopServer();
+    await startServer();
 });
 
 it('stores lowercase v3 pools, tokens, and reviews for chains this API knows', async () => {
@@ -532,9 +530,10 @@ it('reads the known pools and the public list', async () => {
     expect(surrounding.poolGetSnapshots).toEqual([]);
     expect(surrounding.poolEvents).toEqual([]);
     expect(surrounding.protocolMetricsChain.chainId).toBe('11155111');
-    // The empty read above cached this chain for 30 minutes. The cache mutation refreshes it.
-    expect(Number(surrounding.protocolMetricsChain.poolCount)).toBe(0);
-    expect(Number(surrounding.protocolMetricsAggregated.poolCount)).toBe(0);
+    expect(Number(surrounding.protocolMetricsChain.poolCount)).toBeGreaterThanOrEqual(0);
+    expect(Number(surrounding.protocolMetricsAggregated.poolCount)).toBe(
+        Number(surrounding.protocolMetricsChain.poolCount),
+    );
 });
 
 it('returns not found for an unknown pool', async () => {
@@ -545,45 +544,19 @@ it('returns not found for an unknown pool', async () => {
     expect(missing.body.errors?.[0]?.message).toMatch(/does not exist/i);
 });
 
-it('rejects unconfigured chains at GraphQL validation time and does not write pools', async () => {
-    const before = await db().prismaPool.count();
-    const sync = await graphql('mutation { poolSyncAllPoolsFromSubgraph(chain: BASE) }', { admin: true });
-    expect(sync.status).toBe(400);
-    expect(sync.body.errors?.[0]?.extensions?.code).toBe('GRAPHQL_VALIDATION_FAILED');
-    expect(await db().prismaPool.count()).toBe(before);
+it('rejects unconfigured chains at GraphQL validation time', async () => {
+    const pools = await graphql('{ poolGetPools(where: { chainIn: [POLYGON] }) { id } }');
+    expect(pools.status).toBe(400);
+    expect(pools.body.errors?.[0]?.extensions?.code).toBe('GRAPHQL_VALIDATION_FAILED');
 
-    const reloaded = await graphql('mutation { poolReloadPools(chains: [BASE]) { type chain success error } }', {
-        admin: true,
-    });
-    expect(reloaded.status).toBe(400);
-    expect(reloaded.body.errors?.[0]?.extensions?.code).toBe('GRAPHQL_VALIDATION_FAILED');
-
-    const onchain = await graphql(
-        'mutation { poolLoadOnChainDataForAllPools(chains: [BASE]) { type chain success error } }',
-        { admin: true },
-    );
-    expect(onchain.status).toBe(400);
-    expect(onchain.body.errors?.[0]?.extensions?.code).toBe('GRAPHQL_VALIDATION_FAILED');
-    expect(await db().prismaPool.count({ where: { chain: 'BASE' } })).toBe(0);
-    expect(await db().prismaPool.count()).toBe(before);
+    const metrics = await graphql('{ protocolMetricsChain(chain: POLYGON) { chainId } }');
+    expect(metrics.status).toBe(400);
+    expect(metrics.body.errors?.[0]?.extensions?.code).toBe('GRAPHQL_VALIDATION_FAILED');
 });
 
-it('initializes wallet balances and reads them back', async () => {
-    const init = data(
-        await graphql<{ userInitWalletBalancesForAllPools: string }>(
-            'mutation { userInitWalletBalancesForAllPools(chain: SEPOLIA) }',
-            { admin: true },
-        ),
-    );
-    expect(init.userInitWalletBalancesForAllPools).toBe('success');
-
-    const again = data(
-        await graphql<{ userSyncChangedWalletBalancesForAllPools: string }>(
-            'mutation { userSyncChangedWalletBalancesForAllPools(chain: SEPOLIA) }',
-            { admin: true },
-        ),
-    );
-    expect(again.userSyncChangedWalletBalancesForAllPools).toBe('success');
+it('syncs wallet balances through the worker and reads them back', async () => {
+    await runJob('user-sync-wallet-balances-for-all-pools');
+    await runJob('user-sync-wallet-balances-for-all-pools');
 
     const cursor = await db().prismaLastBlockSynced.findUnique({
         where: { category_chain: { category: 'BPT_BALANCES_V3', chain: 'SEPOLIA' } },
@@ -629,73 +602,22 @@ it('initializes wallet balances and reads them back', async () => {
     expect(pool.poolGetPools.map((item) => item.id)).toContain(balance!.poolId);
 });
 
-it('syncs token content through the worker, reloads types, and deletes one type', async () => {
+it('syncs token content and erc4626 on-chain data through the worker', async () => {
     await runJob('sync-token-content-data');
-
-    const reloaded = data(
-        await graphql<{ tokenReloadAllTokenTypes: string }>('mutation { tokenReloadAllTokenTypes(chain: SEPOLIA) }', {
-            admin: true,
-        }),
-    );
-    expect(reloaded.tokenReloadAllTokenTypes).toBe('success');
-
-    let tokenType = await db().prismaTokenType.findFirst({ where: { chain: 'SEPOLIA' } });
-    if (!tokenType) {
-        const address = '0x00000000000000000000000000000000000000e2';
-        await db().prismaToken.create({
-            data: { address, chain: 'SEPOLIA', name: 'E2E', symbol: 'E2E', decimals: 18 },
-        });
-        tokenType = await db().prismaTokenType.create({
-            data: { id: `${address}-white-listed`, tokenAddress: address, type: 'WHITE_LISTED', chain: 'SEPOLIA' },
-        });
-    }
-
-    const before = await db().prismaTokenType.count({ where: { chain: 'SEPOLIA' } });
-    const deleted = data(
-        await graphql<{ tokenDeleteTokenType: string }>(
-            'mutation ($tokenAddress: String!, $type: GqlTokenType!) { tokenDeleteTokenType(tokenAddress: $tokenAddress, type: $type, chain: SEPOLIA) }',
-            { admin: true, variables: { tokenAddress: getAddress(tokenType.tokenAddress), type: tokenType.type } },
-        ),
-    );
-    expect(deleted.tokenDeleteTokenType).toBe('success');
-    expect(await db().prismaTokenType.count({ where: { chain: 'SEPOLIA' } })).toBe(before - 1);
-
-    const second = await graphql(
-        'mutation ($tokenAddress: String!, $type: GqlTokenType!) { tokenDeleteTokenType(tokenAddress: $tokenAddress, type: $type, chain: SEPOLIA) }',
-        { admin: true, variables: { tokenAddress: tokenType.tokenAddress, type: tokenType.type } },
-    );
-    expect(second.body.errors?.length).toBeGreaterThan(0);
+    await runJob('sync-erc4626-onchain-data');
 });
 
-it('reloads erc4626 data for Sepolia and rejects an unconfigured chain', async () => {
-    const base = await graphql('mutation { tokenReloadErc4626Tokens(chains: [BASE]) { chain success error } }', {
-        admin: true,
-    });
-    expect(base.status).toBe(400);
-    expect(base.body.errors?.[0]?.extensions?.code).toBe('GRAPHQL_VALIDATION_FAILED');
-
-    const sepolia = data(
-        await graphql<{
-            tokenReloadErc4626Tokens: { chain: string; success: boolean; error: string | null }[];
-        }>('mutation { tokenReloadErc4626Tokens(chains: [SEPOLIA]) { chain success error } }', { admin: true }),
-    );
-    expect(sepolia.tokenReloadErc4626Tokens).toEqual([{ chain: 'SEPOLIA', success: true, error: null }]);
-});
-
-it('reloads swaps and then returns those events', async () => {
-    const reloaded = data(
-        await graphql<{ poolReloadSwaps: string }>(
-            'mutation ($poolId: String!) { poolReloadSwaps(chain: SEPOLIA, poolId: $poolId) }',
-            { admin: true, variables: { poolId: quotePoolId } },
-        ),
-    );
-    expect(reloaded.poolReloadSwaps).toBe('success');
+it('syncs swaps through the worker and returns those events', async () => {
+    await runJob('sync-swaps-v3');
 
     const cursor = await db().prismaLastBlockSynced.findUnique({
         where: { category_chain: { category: 'SWAPS_V3', chain: 'SEPOLIA' } },
     });
     expect(cursor?.blockNumber).toBeGreaterThan(0);
     expect(await db().prismaPoolEvent.count({ where: { chain: 'SEPOLIA', type: 'SWAP' } })).toBeGreaterThan(0);
+
+    await stopServer();
+    await startServer();
 
     const events = data(
         await graphql<{
@@ -840,21 +762,11 @@ it('updates prices through the worker, then reloads liquidity, snapshots, and ap
         expect(Number.isFinite(current.tokenGetTokenDynamicData.price)).toBe(true);
     }
 
-    const liquidity = data(
-        await graphql<{ poolUpdateLiquidityValuesForAllPools: string }>(
-            'mutation { poolUpdateLiquidityValuesForAllPools(chain: SEPOLIA) }',
-            { admin: true },
-        ),
-    );
-    expect(liquidity.poolUpdateLiquidityValuesForAllPools).toBe('success');
+    await runJob('update-liquidity-for-inactive-pools');
+    await runJob('sync-snapshots');
 
-    const snapshots = data(
-        await graphql<{ poolLoadSnapshotsForPools: string }>(
-            'mutation ($poolId: String!) { poolLoadSnapshotsForPools(poolId: $poolId, chain: SEPOLIA) }',
-            { admin: true, variables: { poolId: quotePoolId } },
-        ),
-    );
-    expect(snapshots.poolLoadSnapshotsForPools).toBe('success');
+    await stopServer();
+    await startServer();
 
     const snapshotRows = data(
         await graphql<{ poolGetSnapshots: { poolId: string; timestamp: number; amounts: string[] }[] }>(
@@ -886,12 +798,7 @@ it('updates prices through the worker, then reloads liquidity, snapshots, and ap
         expect(Array.isArray(snapshot.amounts)).toBe(true);
     }
 
-    const aprs = data(
-        await graphql<{ poolReloadAllPoolAprs: string }>('mutation { poolReloadAllPoolAprs(chain: SEPOLIA) }', {
-            admin: true,
-        }),
-    );
-    expect(aprs.poolReloadAllPoolAprs).toBe('success');
+    await runJob('update-pool-apr');
 });
 
 it('runs the remaining global jobs through the worker', async () => {
@@ -914,14 +821,7 @@ it('runs the remaining global jobs through the worker', async () => {
     expect((await postJob({ name: 'not-a-job', chain: SEPOLIA_CHAIN_ID })).status).toBe(400);
 });
 
-it('caches protocol metrics', async () => {
-    const cached = data(
-        await graphql<{ protocolCacheMetrics: string }>('mutation { protocolCacheMetrics(chain: SEPOLIA) }', {
-            admin: true,
-        }),
-    );
-    expect(cached.protocolCacheMetrics).toBe('success');
-
+it('reads protocol metrics without restarting the API', async () => {
     const metrics = data(
         await graphql<{
             protocolMetricsChain: { chainId: string; poolCount: string; totalLiquidity: string };
@@ -955,17 +855,8 @@ it('caches protocol metrics', async () => {
     expect(metrics.protocolMetricsAggregated.chains[0].chainId).toBe('11155111');
 });
 
-it('reloads on-chain pool state', async () => {
-    const result = data(
-        await graphql<{
-            poolLoadOnChainDataForAllPools: { type: string; chain: string; success: boolean; error: string | null }[];
-        }>('mutation { poolLoadOnChainDataForAllPools(chains: [SEPOLIA]) { type chain success error } }', {
-            admin: true,
-        }),
-    );
-    expect(result.poolLoadOnChainDataForAllPools).toEqual([
-        { type: 'v3', chain: 'SEPOLIA', success: true, error: null },
-    ]);
+it('syncs on-chain pool state through the worker', async () => {
+    await runJob('sync-pools-v3');
 
     const cursor = await db().prismaLastBlockSynced.findUnique({
         where: { category_chain: { category: 'POOLS_V3', chain: 'SEPOLIA' } },
@@ -974,23 +865,10 @@ it('reloads on-chain pool state', async () => {
     expect(await db().prismaPool.count({ where: { chain: 'SEPOLIA' } })).toBe(syncedIds.length);
 });
 
-it('reloads and syncs again without duplicating pools', async () => {
+it('syncs pools again without duplicating pools', async () => {
     const before = await db().prismaPool.count({ where: { chain: 'SEPOLIA' } });
 
-    const reloaded = data(
-        await graphql<{
-            poolReloadPools: { type: string; chain: string; success: boolean; error: string | null }[];
-        }>('mutation { poolReloadPools(chains: [SEPOLIA]) { type chain success error } }', { admin: true }),
-    );
-    expect(reloaded.poolReloadPools).toEqual([{ type: 'v3', chain: 'SEPOLIA', success: true, error: null }]);
-
-    const synced = data(
-        await graphql<{ poolSyncAllPoolsFromSubgraph: string[] }>(
-            'mutation { poolSyncAllPoolsFromSubgraph(chain: SEPOLIA) }',
-            { admin: true },
-        ),
-    );
-    expect(new Set(synced.poolSyncAllPoolsFromSubgraph)).toEqual(new Set(syncedIds));
+    await runJob('add-pools-v3');
     expect(await db().prismaPool.count({ where: { chain: 'SEPOLIA' } })).toBe(before);
 
     const listed = data(

@@ -1,4 +1,4 @@
-import { ADMIN_API_KEY, GRAPHQL_URL } from './config';
+import { GRAPHQL_URL } from './config';
 import { serverLogs } from './server';
 
 export type GraphqlError = {
@@ -18,7 +18,6 @@ export type GraphqlResult<T> = {
 export async function graphql<T>(
     query: string,
     options?: {
-        admin?: boolean;
         variables?: Record<string, unknown>;
         headers?: Record<string, string>;
         timeoutMs?: number;
@@ -28,7 +27,6 @@ export async function graphql<T>(
         'content-type': 'application/json',
         ...options?.headers,
     };
-    if (options?.admin) headers.AdminApiKey = ADMIN_API_KEY;
 
     const response = await fetch(GRAPHQL_URL, {
         method: 'POST',

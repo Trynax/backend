@@ -23,7 +23,6 @@
         "test:e2e": "vitest run --config vitest.e2e.config.mts",
         "vitest": "vitest",
         "task": "bun run tasks/index.ts",
-        "mutation": "sh scripts/run_mutation.sh",
         "sor-data": "bun run test/testData/index.ts false",
         "sor-data:overwrite": "bun run test/testData/index.ts true",
         "sor-data:debug": "bun run test/testData/index.ts true true"

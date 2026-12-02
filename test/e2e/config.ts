@@ -8,7 +8,6 @@ if (!existsSync(resolve(repoRoot, 'prisma/schema'))) {
 }
 
 export const PORT = 4010;
-export const ADMIN_API_KEY = 'e2e-admin-key';
 export const DATABASE_NAME = 'frontier_e2e';
 export const DATABASE_URL = `postgresql://backend:let-me-in@127.0.0.1:5431/${DATABASE_NAME}?schema=public`;
 export const GRAPHQL_URL = `http://127.0.0.1:${PORT}/graphql`;

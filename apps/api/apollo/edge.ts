@@ -172,9 +172,9 @@ interface RateBucket {
 }
 
 type InFlightOutcome =
-    | { kind: 'data'; data: Record<string, unknown> }
+    | { kind: 'data'; data: Record<string, unknown>; cacheable: boolean }
     | { kind: 'error'; status: number | undefined; singleResult: FormattedExecutionResult }
-    | { kind: 'invalidated' };
+    | { kind: 'aborted' };
 
 export interface EdgePluginOptions {
     now?: () => number;
@@ -218,7 +218,6 @@ export function createApolloEdgePlugin(
     });
     const inFlight = new Map<string, Promise<InFlightOutcome>>();
     const rateBuckets = new Map<string, RateBucket>();
-    let cacheGeneration = 0;
 
     const setCacheEntry = (key: string, entry: CacheEntry) => {
         cache.setSync(key, entry);
@@ -271,7 +270,7 @@ export function createApolloEdgePlugin(
 
     const plugin: ApolloServerPlugin<ResolverContext> = {
         async requestDidStart() {
-            let cacheCandidate: { key: string; maxAge: number; swr: number; generation: number } | undefined;
+            let cacheCandidate: { key: string; maxAge: number; swr: number } | undefined;
             let inFlightLeader:
                 | {
                       key: string;
@@ -322,11 +321,7 @@ export function createApolloEdgePlugin(
                         };
                     }
 
-                    const hasAdminKey = Boolean(
-                        requestContext.contextValue?.adminApiKey ||
-                        requestContext.request.http?.headers.get('adminapikey'),
-                    );
-                    if (hasAdminKey || !requestContext.queryHash) {
+                    if (!requestContext.queryHash) {
                         return null;
                     }
 
@@ -343,8 +338,6 @@ export function createApolloEdgePlugin(
                     const cacheControl = `public, max-age=${ttl.maxAge}, stale-while-revalidate=${ttl.swr}`;
 
                     for (let attempt = 0; attempt < 2; attempt++) {
-                        const activeGeneration = cacheGeneration;
-                        const inFlightKey = `${activeGeneration}:${key}`;
                         const checkTime = now();
                         const entry = cache.getSync(key);
 
@@ -354,7 +347,10 @@ export function createApolloEdgePlugin(
 
                             if (!isFresh && !entry.revalidating) {
                                 entry.revalidating = true;
-                                const generationAtStart = activeGeneration;
+                                const bgContext: ResolverContext = {
+                                    ...requestContext.contextValue,
+                                    skipResponseCache: false,
+                                };
                                 Promise.resolve()
                                     .then(() =>
                                         execute({
@@ -362,15 +358,11 @@ export function createApolloEdgePlugin(
                                             document: requestContext.document,
                                             operationName: requestContext.operationName,
                                             variableValues: requestContext.request.variables,
-                                            contextValue: requestContext.contextValue,
+                                            contextValue: bgContext,
                                         }),
                                     )
                                     .then((result) => {
-                                        if (
-                                            result.data &&
-                                            !result.errors?.length &&
-                                            generationAtStart === cacheGeneration
-                                        ) {
+                                        if (result.data && !result.errors?.length && !bgContext.skipResponseCache) {
                                             const refreshedAt = now();
                                             setCacheEntry(key, {
                                                 data: result.data,
@@ -406,7 +398,7 @@ export function createApolloEdgePlugin(
                             cache.deleteSync(key);
                         }
 
-                        const pending = inFlight.get(inFlightKey);
+                        const pending = inFlight.get(key);
                         if (pending) {
                             const outcome = await pending;
                             if (outcome.kind === 'data') {
@@ -414,10 +406,12 @@ export function createApolloEdgePlugin(
                                 return {
                                     http: {
                                         status: undefined,
-                                        headers: new HeaderMap([
-                                            ['cache-control', cacheControl],
-                                            ['x-cache', 'HIT'],
-                                        ]),
+                                        headers: outcome.cacheable
+                                            ? new HeaderMap([
+                                                  ['cache-control', cacheControl],
+                                                  ['x-cache', 'HIT'],
+                                              ])
+                                            : new HeaderMap([['cache-control', 'no-store']]),
                                     },
                                     body: {
                                         kind: 'single',
@@ -445,9 +439,9 @@ export function createApolloEdgePlugin(
                         const leaderPromise = new Promise<InFlightOutcome>((resolve) => {
                             resolveLeader = resolve;
                         });
-                        inFlight.set(inFlightKey, leaderPromise);
-                        inFlightLeader = { key: inFlightKey, promise: leaderPromise, resolve: resolveLeader };
-                        cacheCandidate = { key, ...ttl, generation: activeGeneration };
+                        inFlight.set(key, leaderPromise);
+                        inFlightLeader = { key, promise: leaderPromise, resolve: resolveLeader };
+                        cacheCandidate = { key, ...ttl };
                         return null;
                     }
 
@@ -455,27 +449,12 @@ export function createApolloEdgePlugin(
                 },
 
                 async willSendResponse(requestContext) {
-                    let outcome: InFlightOutcome = { kind: 'invalidated' };
+                    let outcome: InFlightOutcome = { kind: 'aborted' };
                     try {
-                        if (
-                            requestContext.operation?.operation === 'mutation' &&
-                            !requestContext.errors?.length &&
-                            requestContext.response.body.kind === 'single' &&
-                            !requestContext.response.body.singleResult.errors?.length
-                        ) {
-                            cacheGeneration += 1;
-                            cache.clear();
-                            inFlight.clear();
-                            return;
-                        }
                         if (servedFromPlugin || !cacheCandidate) {
                             return;
                         }
                         if (requestContext.response.body.kind !== 'single') {
-                            return;
-                        }
-
-                        if (cacheCandidate.generation !== cacheGeneration) {
                             return;
                         }
 
@@ -489,7 +468,11 @@ export function createApolloEdgePlugin(
                             return;
                         }
 
-                        outcome = { kind: 'data', data: singleResult.data };
+                        const cacheable = !requestContext.contextValue?.skipResponseCache;
+                        outcome = { kind: 'data', data: singleResult.data, cacheable };
+                        if (!cacheable) {
+                            return;
+                        }
                         const currentTime = now();
                         setCacheEntry(cacheCandidate.key, {
                             data: singleResult.data,
