@@ -1,10 +1,15 @@
-import { Chain } from '@prisma/client';
+import { Chain, Prisma } from '@prisma/client';
 import { prisma } from '../../../prisma/prisma-client';
 import _ from 'lodash';
 import moment from 'moment';
 import { prismaBulkExecuteOperations } from '../../../prisma/prisma-util';
 import { capturesYield } from '../../pool/lib/pool-utils';
 import { SwapStatsRepository, eventsRepository } from '../../repositories/events';
+
+type VolumeAndFeesDbClient = Pick<
+    Prisma.TransactionClient,
+    'prismaPool' | 'prismaPoolDynamicData' | 'prismaPoolAprItem' | '$queryRaw'
+>;
 
 const emptyStats = {
     volume: 0,
@@ -26,6 +31,7 @@ export async function updateVolumeAndFees(
     chain: Chain,
     poolIds?: string[],
     eventRepo: SwapStatsRepository = eventsRepository,
+    db: VolumeAndFeesDbClient = prisma,
 ) {
     if (poolIds && poolIds.length === 0) {
         return;
@@ -35,13 +41,13 @@ export async function updateVolumeAndFees(
     const twoDaysAgo = moment().subtract(2, 'day').unix();
 
     const [dbPools, dynamicData, aprItems] = await Promise.all([
-        prisma.prismaPool.findMany({
+        db.prismaPool.findMany({
             where: { chain, ...(poolIds ? { id: { in: poolIds } } : {}) },
         }),
-        prisma.prismaPoolDynamicData
+        db.prismaPoolDynamicData
             .findMany({ where: { chain, ...(poolIds ? { id: { in: poolIds } } : {}) } })
             .then((records) => _.keyBy(records, 'id') as Record<string, (typeof records)[0]>),
-        prisma.prismaPoolAprItem
+        db.prismaPoolAprItem
             .findMany({
                 where: {
                     chain,
@@ -62,8 +68,9 @@ export async function updateVolumeAndFees(
         .filter((pool) => pool.dynamicData);
 
     // Fetch the stats
-    const stats24h = await eventRepo.getSwapStats({ chain, poolIds, since: yesterday });
-    const stats48h = await eventRepo.getSwapStats({ chain, poolIds, since: twoDaysAgo });
+    const dbParam = db !== prisma ? { db } : {};
+    const stats24h = await eventRepo.getSwapStats({ chain, poolIds, since: yesterday, ...dbParam });
+    const stats48h = await eventRepo.getSwapStats({ chain, poolIds, since: twoDaysAgo, ...dbParam });
 
     // Prepare maps
     const stats24hMap = _.keyBy(stats24h, 'poolId');
@@ -155,7 +162,7 @@ export async function updateVolumeAndFees(
                 hasMetricChanged(pool.dynamicData.protocolYieldCapture48h, protocolYieldCapture48h))
         ) {
             operations.push(
-                prisma.prismaPoolDynamicData.update({
+                db.prismaPoolDynamicData.update({
                     where: { id_chain: { id: pool.id, chain: pool.chain } },
                     data: {
                         volume24h,

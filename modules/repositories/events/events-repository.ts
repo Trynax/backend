@@ -1,7 +1,7 @@
 import { Prisma, Chain, PoolEventType } from '@prisma/client';
 import { prisma } from '../../../prisma/prisma-client';
 import { JoinExitEvent, SwapEvent } from '../../../prisma/prisma-types';
-import type { SwapStats } from './types';
+import type { RawQueryClient, SwapStats } from './types';
 import { daysAgo, now } from '../../common/time';
 import { normalizeAddress } from '../../web3/addresses';
 
@@ -127,7 +127,13 @@ export const eventsRepository = {
 
         return latestEvent.type === 'SWAP' ? (latestEvent as SwapEvent) : (latestEvent as JoinExitEvent);
     },
-    getDailySwapsStats: async (chain: Chain, since: number, until?: number, poolIds?: string[]) => {
+    getDailySwapsStats: async (
+        chain: Chain,
+        since: number,
+        until?: number,
+        poolIds?: string[],
+        db: RawQueryClient = prisma,
+    ) => {
         if (since < 0 || since > now()) {
             throw new Error(`Invalid timestamp for since ${since}`);
         }
@@ -159,7 +165,7 @@ export const eventsRepository = {
             ${poolCondition}
           GROUP BY 1, 2`;
 
-        const result = await prisma.$queryRaw(query);
+        const result = await db.$queryRaw(query);
 
         return result as {
             timestamp: number;
@@ -176,11 +182,13 @@ export const eventsRepository = {
         poolIds,
         since,
         until,
+        db = prisma,
     }: {
         chain: Chain;
         poolIds?: string[];
         since: number;
         until?: number;
+        db?: RawQueryClient;
     }) => {
         if (since < 0 || since > now() || since < now() - 3 * 365 * 24 * 60 * 60) {
             throw new Error(`Invalid timestamp for since ${since}`);
@@ -213,7 +221,7 @@ export const eventsRepository = {
             ${poolCondition}
           GROUP BY 1`;
 
-        const stats = await prisma.$queryRaw<SwapStats[]>(query);
+        const stats = await db.$queryRaw<SwapStats[]>(query);
 
         return stats;
     },

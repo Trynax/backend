@@ -1,5 +1,7 @@
-import { Chain, PoolEventType } from '@prisma/client';
+import { Chain, PoolEventType, PrismaClient } from '@prisma/client';
 import { JoinExitEvent, SwapEvent } from '../../../prisma/prisma-types';
+
+export type RawQueryClient = Pick<PrismaClient, '$queryRaw'>;
 
 export type SwapStats = {
     poolId: string;
@@ -33,7 +35,13 @@ export interface LatestEventRepository {
 }
 
 export interface SwapStatsRepository {
-    getSwapStats: (params: { chain: Chain; poolIds?: string[]; since: number }) => Promise<SwapStats[]>;
+    getSwapStats: (params: {
+        chain: Chain;
+        poolIds?: string[];
+        since: number;
+        until?: number;
+        db?: RawQueryClient;
+    }) => Promise<SwapStats[]>;
 }
 
 export interface BlockNumbersRepository extends LatestEventRepository {

@@ -35,13 +35,14 @@ export async function swapsUsd(
     ): Promise<number> => {
         if (!tokenAddress) return 0;
         const matched = tokenPrices.find((price) => price.tokenAddress.toLowerCase() === tokenAddress.toLowerCase());
-        if (matched) return matched.price;
+        if (matched && Number.isFinite(matched.price) && matched.price > 0) return matched.price;
 
         if (!fallbackPrices) {
             const currentPrices = (await prisma.prismaTokenCurrentPrice?.findMany({ where: { chain } })) || [];
             fallbackPrices = new Map(currentPrices.map((p) => [p.tokenAddress.toLowerCase(), p.price]));
         }
-        return fallbackPrices.get(tokenAddress.toLowerCase()) || 0;
+        const fallback = fallbackPrices.get(tokenAddress.toLowerCase());
+        return typeof fallback === 'number' && Number.isFinite(fallback) && fallback > 0 ? fallback : 0;
     };
 
     const dbEntries: SwapEvent[] = [];

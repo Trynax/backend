@@ -5,6 +5,7 @@ import * as authContext from '../../../../modules/auth/auth-context';
 import * as pricingModule from '../../../../modules/pricing';
 import * as contentControllerModule from '../../../../modules/content/content-controller';
 import * as tokenControllerModule from '../../../../modules/controllers/token-controller';
+import * as backfillModule from '../../../../modules/actions/pool/backfill-event-prices';
 
 describe('token mutation cache invalidation', () => {
     afterEach(() => {
@@ -21,6 +22,7 @@ describe('token mutation cache invalidation', () => {
         vi.spyOn(pricingModule, 'PricingService').mockImplementation(function () {
             return { updatePricesForChains } as any;
         } as any);
+        const backfillSpy = vi.spyOn(backfillModule, 'backfillEventPricesForChains').mockResolvedValue(undefined);
         const syncTokenContentData = vi.fn().mockResolvedValue(undefined);
         const reloadAllTokenTypes = vi.fn().mockResolvedValue(undefined);
         vi.spyOn(contentControllerModule, 'ContentController').mockReturnValue({
@@ -44,6 +46,7 @@ describe('token mutation cache invalidation', () => {
         await (resolvers.Mutation!.tokenReloadAllTokenTypes as any)({}, { chain: 'SEPOLIA' }, ctx);
         await (resolvers.Mutation!.tokenReloadErc4626Tokens as any)({}, { chains: ['SEPOLIA'] }, ctx);
 
+        expect(backfillSpy).toHaveBeenCalledWith(['SEPOLIA']);
         expect(deleteSpy).toHaveBeenCalledTimes(1);
         expect(invalidateSpy).toHaveBeenCalledTimes(5);
     });

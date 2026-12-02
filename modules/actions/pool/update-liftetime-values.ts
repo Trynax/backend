@@ -1,11 +1,19 @@
-import { Chain } from '@prisma/client';
+import { Chain, Prisma } from '@prisma/client';
 import { prisma } from '../../../prisma/prisma-client';
 
-export const updateLifetimeValues = async (chain: Chain) => {
+type LifetimeValuesDbClient = Pick<Prisma.TransactionClient, 'prismaPoolSnapshot' | 'prismaPoolDynamicData'>;
+
+export const updateLifetimeValues = async (chain: Chain, poolIds?: string[], db: LifetimeValuesDbClient = prisma) => {
+    const normalizedPoolIds =
+        poolIds !== undefined ? [...new Set(poolIds.filter(Boolean).map((id) => id.toLowerCase()))] : undefined;
+    if (normalizedPoolIds && normalizedPoolIds.length === 0) {
+        return [];
+    }
+
     const [lifetime, existingDynamicData] = await Promise.all([
-        getSwapLifetimeValues(chain),
-        prisma.prismaPoolDynamicData.findMany({
-            where: { chain },
+        getSwapLifetimeValues(chain, normalizedPoolIds, db),
+        db.prismaPoolDynamicData.findMany({
+            where: { chain, ...(normalizedPoolIds ? { poolId: { in: normalizedPoolIds } } : {}) },
             select: {
                 poolId: true,
                 lifetimeSwapFees: true,
@@ -34,7 +42,7 @@ export const updateLifetimeValues = async (chain: Chain) => {
         }
 
         return [
-            prisma.prismaPoolDynamicData.update({
+            db.prismaPoolDynamicData.update({
                 where: {
                     poolId_chain: {
                         poolId,
@@ -54,12 +62,15 @@ export const updateLifetimeValues = async (chain: Chain) => {
         return [];
     }
 
-    return prisma.$transaction(updates);
+    if (db === prisma) {
+        return prisma.$transaction(updates);
+    }
+    return Promise.all(updates);
 };
 
-const getSwapLifetimeValues = async (chain: Chain) => {
+const getSwapLifetimeValues = async (chain: Chain, poolIds?: string[], db: LifetimeValuesDbClient = prisma) => {
     // Get latest snapshots for each pool
-    const swapLifetimeValues = await prisma.prismaPoolSnapshot.groupBy({
+    const swapLifetimeValues = await db.prismaPoolSnapshot.groupBy({
         by: ['poolId', 'chain'],
         _sum: {
             fees24h: true,
@@ -68,6 +79,7 @@ const getSwapLifetimeValues = async (chain: Chain) => {
         },
         where: {
             chain,
+            ...(poolIds ? { poolId: { in: poolIds } } : {}),
         },
     });
 

@@ -9,6 +9,7 @@ import {
 } from '../sources/subgraphs';
 import { prisma } from '../../prisma/prisma-client';
 import { updateLiquidity24hAgo, updateLiquidityValuesForPools } from '../actions/pool/update-liquidity';
+import { backfillEventPrices } from '../actions/pool/backfill-event-prices';
 import { Chain, PrismaLastBlockSyncedCategory } from '@prisma/client';
 import { syncPools as syncPoolsV3 } from '../actions/pool/v3/sync-pools';
 import { syncTokenPairs } from '../actions/pool/v3/sync-tokenpairs';
@@ -323,6 +324,7 @@ export function PoolController(tracer?: any) {
                     }
                 }
             });
+            await runInitStep('backfill-event-prices', () => backfillEventPrices(chain, { poolIds: newPoolIds }));
             await runInitStep('update-pool-aprs', () => new AprService().updateAprs(chain, newPoolIds));
             await runInitStep('sync-tags', () => syncTags());
 

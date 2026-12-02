@@ -7,6 +7,7 @@ import moment from 'moment';
 import { TokenController } from '../../../../modules/controllers/token-controller';
 import { PricingService } from '../../../../modules/pricing';
 import { ContentController } from '../../../../modules/content/content-controller';
+import { backfillEventPricesForChains } from '../../../../modules/actions/pool/backfill-event-prices';
 
 const resolvers: Resolvers = {
     Query: {
@@ -84,6 +85,11 @@ const resolvers: Resolvers = {
 
             const service = new PricingService(chains);
             await service.updatePricesForChains(chains);
+            try {
+                await backfillEventPricesForChains(chains);
+            } catch (error) {
+                logger.error('Failed to backfill pool event prices after admin price reload', { chains, err: error });
+            }
             tokenService.invalidateTokenCaches();
 
             return true;

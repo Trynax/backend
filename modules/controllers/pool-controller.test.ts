@@ -21,6 +21,7 @@ const {
     mockBootstrapTokenPrices,
     mockUpdateDerivedPrices,
     mockUpdateLiquidityValuesForPools,
+    mockBackfillEventPrices,
     mockUpdateAprs,
     mockSyncTags,
     mockViemClient,
@@ -52,6 +53,7 @@ const {
         mockBootstrapTokenPrices: vi.fn(),
         mockUpdateDerivedPrices: vi.fn(),
         mockUpdateLiquidityValuesForPools: vi.fn(),
+        mockBackfillEventPrices: vi.fn(),
         mockUpdateAprs: vi.fn(),
         mockSyncTags: vi.fn(),
         mockViemClient: { getBlockNumber: async () => BigInt(rpcHead) },
@@ -108,6 +110,9 @@ vi.mock('../actions/pool/v3/add-pools', () => ({ addPools: mockAddPoolsV3 }));
 vi.mock('../actions/pool/update-liquidity', () => ({
     updateLiquidity24hAgo: vi.fn(),
     updateLiquidityValuesForPools: mockUpdateLiquidityValuesForPools,
+}));
+vi.mock('../actions/pool/backfill-event-prices', () => ({
+    backfillEventPrices: mockBackfillEventPrices,
 }));
 vi.mock('../user/lib/bpt-balances/helpers/sync-bpt-balances-from-subgraph', () => ({
     syncBptBalancesFromSubgraph: mockSyncBptBalancesFromSubgraph,
@@ -509,6 +514,11 @@ describe('PoolController.addPoolsV3 bootstrap sequence', () => {
         mockBootstrapTokenPrices.mockResolvedValue([]);
         mockUpdateDerivedPrices.mockResolvedValue([]);
         mockUpdateLiquidityValuesForPools.mockResolvedValue([]);
+        mockBackfillEventPrices.mockResolvedValue({
+            updatedJoinExitCount: 0,
+            updatedSwapCount: 0,
+            updatedPoolIds: [],
+        });
         mockUpdateAprs.mockResolvedValue([poolId]);
         mockSyncTags.mockResolvedValue(undefined);
     });
@@ -545,6 +555,10 @@ describe('PoolController.addPoolsV3 bootstrap sequence', () => {
         mockUpdateDerivedPrices.mockImplementation(async () => {
             callOrder.push('updateDerivedPrices');
             return [poolId];
+        });
+        mockBackfillEventPrices.mockImplementation(async () => {
+            callOrder.push('backfillEventPrices');
+            return { updatedJoinExitCount: 1, updatedSwapCount: 0, updatedPoolIds: [poolId] };
         });
         mockUpdateAprs.mockImplementation(async () => {
             callOrder.push('updateAprs');
@@ -595,6 +609,7 @@ describe('PoolController.addPoolsV3 bootstrap sequence', () => {
         expect(mockBootstrapTokenPrices).toHaveBeenCalledWith('BASE', [wrapperAddress, underlyingAddress, poolId]);
         expect(mockUpdateLiquidityValuesForPools).toHaveBeenCalledWith('BASE', [poolId]);
         expect(mockUpdateDerivedPrices).toHaveBeenCalledWith('BASE', [poolId]);
+        expect(mockBackfillEventPrices).toHaveBeenCalledWith('BASE', { poolIds: [poolId] });
         expect(mockUpdateAprs).toHaveBeenCalledWith('BASE', [poolId]);
         expect(callOrder).toEqual([
             'syncBlockedBuffers',
@@ -606,6 +621,7 @@ describe('PoolController.addPoolsV3 bootstrap sequence', () => {
             'bootstrapTokenPrices',
             'updateLiquidityValuesForPools',
             'updateDerivedPrices',
+            'backfillEventPrices',
             'updateAprs',
             'syncTags',
         ]);
@@ -644,6 +660,7 @@ describe('PoolController.addPoolsV3 bootstrap sequence', () => {
         expect(mockBootstrapTokenPrices).toHaveBeenCalledWith('BASE', [tokenA, poolId]);
         expect(mockUpdateLiquidityValuesForPools).not.toHaveBeenCalled();
         expect(mockUpdateDerivedPrices).not.toHaveBeenCalled();
+        expect(mockBackfillEventPrices).toHaveBeenCalledWith('BASE', { poolIds: [poolId] });
         expect(mockUpdateAprs).toHaveBeenCalledWith('BASE', [poolId]);
         expect(mockSyncTags).toHaveBeenCalledTimes(1);
         expect(mockUpsertLastSyncedBlock).toHaveBeenCalledWith('BASE', 'ADD_POOLS_V3', rpcHead);
