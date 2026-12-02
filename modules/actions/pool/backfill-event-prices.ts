@@ -1,17 +1,32 @@
 import { Chain, PoolEventType, Prisma } from '@prisma/client';
+import _ from 'lodash';
+import murmurhash from 'murmurhash';
 import { DAYS_OF_HOURLY_PRICES } from '../../../config';
 import { prisma } from '../../../prisma/prisma-client';
-import { prismaBulkExecuteOperations } from '../../../prisma/prisma-util';
 import { JoinExitEvent, SwapEvent } from '../../../prisma/prisma-types';
 import { logger } from '../../common/logger';
-import { daysAgo, roundToHour, roundToMidnight } from '../../common/time';
+import { daysAgo, now, roundToHour, roundToMidnight, secondsPerDay } from '../../common/time';
+import { eventsRepository } from '../../repositories/events';
+import { updateLifetimeValues } from './update-liftetime-values';
 import { updateVolumeAndFees } from './update-volume-and-fees';
 
 const DEFAULT_BATCH_SIZE = 500;
-const UPDATE_CHUNK_SIZE = 100;
+const UPDATE_CHUNK_SIZE = 50;
+const LOCK_TRANSACTION_TIMEOUT_MS = 15_000;
+const AGGREGATE_REFRESH_TIMEOUT_MS = 60_000;
+// Separate 2-arg int4 advisory lock namespace ('FREV') so aggregate refresh locks can never collide
+// with the 1-arg bigint worker job advisory locks in apps/worker/job-handlers.ts.
+const SWAP_AGGREGATE_REFRESH_LOCK_NAMESPACE = 0x46524556;
+// Keep poolId chunks strictly below eventsRepository.getDailySwapsStats's < 30 threshold so poolId filtering always applies.
+const SNAPSHOT_STATS_POOL_CHUNK_SIZE = 25;
 const MAX_FINITE_PRICE = 1e300;
-// Matches finite decimal/scientific strings within float64 exponent range so PostgreSQL double precision casts never throw.
-const NUMERIC_STRING_REGEX = '^[+-]?([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-2]?[0-9]{1,2})?$';
+// Matches strictly positive finite decimal/scientific strings so PostgreSQL treats every zero representation
+// ("0", "0.0", "0.00", "-0", "0e0", "", NULL, "NaN", negative numbers) identically as non-positive.
+// Embedded as a SQL string literal (not a bind parameter) so PostgreSQL matches the exact Const predicate
+// in PartitionedPoolEvent_unpriced_swap_idx on both generic and custom query plans.
+const POSITIVE_NUMBER_REGEX =
+    '^[[:space:]]*[+]?([0-9]*[1-9][0-9]*(\\.[0-9]*)?|0*\\.[0-9]*[1-9][0-9]*)([eE][+-]?[0-2]?[0-9]{1,2})?[[:space:]]*$';
+const POSITIVE_NUMBER_REGEX_SQL = Prisma.raw(`'${POSITIVE_NUMBER_REGEX}'`);
 
 export interface BackfillEventPricesOptions {
     poolIds?: string[];
@@ -19,6 +34,7 @@ export interface BackfillEventPricesOptions {
     sinceTimestamp?: number;
     batchSize?: number;
     refreshVolumeAndFees?: boolean;
+    refreshSnapshots?: boolean;
 }
 
 export interface BackfillEventPricesResult {
@@ -278,18 +294,9 @@ async function fetchUnpricedJoinExitBatch(
           AND EXISTS (
               SELECT 1
               FROM jsonb_array_elements(e.payload->'tokens') AS tok
-              WHERE
-                  CASE
-                      WHEN (tok->>'amount') ~ ${NUMERIC_STRING_REGEX}
-                      THEN (tok->>'amount')::double precision
-                      ELSE 0
-                  END > 0
-                  AND CASE
-                      WHEN (tok->>'valueUSD') ~ ${NUMERIC_STRING_REGEX}
-                      THEN (tok->>'valueUSD')::double precision
-                      ELSE 0
-                  END <= 0
-                  AND LOWER(tok->>'address') IN (SELECT address FROM priced_tokens)
+              WHERE COALESCE(tok->>'amount', '') ~ ${POSITIVE_NUMBER_REGEX_SQL}
+                AND NOT (COALESCE(tok->>'valueUSD', '') ~ ${POSITIVE_NUMBER_REGEX_SQL})
+                AND LOWER(tok->>'address') IN (SELECT address FROM priced_tokens)
           )
         ORDER BY e."blockTimestamp" ASC, e."blockNumber" ASC, e."logIndex" ASC, e.id ASC
         LIMIT ${batchSize}
@@ -333,6 +340,25 @@ async function fetchUnpricedSwapBatch(
         FROM "PartitionedPoolEvent" e
         WHERE e.chain = ${chain}::"Chain"
           AND e.type = 'SWAP'
+          -- Matches PartitionedPoolEvent_unpriced_swap_idx predicate byte-for-byte so all-time scans stay indexed.
+          AND (
+              e."valueUSD" <= 0
+              OR e."valueUSD" = 'NaN'::double precision
+              OR (
+                  COALESCE(e.payload->'fee'->>'amount', '') ~ ${POSITIVE_NUMBER_REGEX_SQL}
+                  AND NOT (COALESCE(e.payload->'fee'->>'valueUSD', '') ~ ${POSITIVE_NUMBER_REGEX_SQL})
+              )
+              OR (
+                  e.payload ? 'dynamicFee'
+                  AND COALESCE(e.payload->'dynamicFee'->>'amount', '') ~ ${POSITIVE_NUMBER_REGEX_SQL}
+                  AND NOT (COALESCE(e.payload->'dynamicFee'->>'valueUSD', '') ~ ${POSITIVE_NUMBER_REGEX_SQL})
+              )
+              OR (
+                  e.payload ? 'surplus'
+                  AND COALESCE(e.payload->'surplus'->>'amount', '') ~ ${POSITIVE_NUMBER_REGEX_SQL}
+                  AND NOT (COALESCE(e.payload->'surplus'->>'valueUSD', '') ~ ${POSITIVE_NUMBER_REGEX_SQL})
+              )
+          )
           ${poolCondition}
           ${sinceCondition}
           ${cursorCondition}
@@ -341,62 +367,30 @@ async function fetchUnpricedSwapBatch(
                   (e."valueUSD" <= 0 OR e."valueUSD" = 'NaN'::double precision)
                   AND (
                       (
-                          CASE
-                              WHEN (e.payload->'tokenIn'->>'amount') ~ ${NUMERIC_STRING_REGEX}
-                              THEN (e.payload->'tokenIn'->>'amount')::double precision
-                              ELSE 0
-                          END > 0
+                          COALESCE(e.payload->'tokenIn'->>'amount', '') ~ ${POSITIVE_NUMBER_REGEX_SQL}
                           AND LOWER(e.payload->'tokenIn'->>'address') IN (SELECT address FROM priced_tokens)
                       )
                       OR (
-                          CASE
-                              WHEN (e.payload->'tokenOut'->>'amount') ~ ${NUMERIC_STRING_REGEX}
-                              THEN (e.payload->'tokenOut'->>'amount')::double precision
-                              ELSE 0
-                          END > 0
+                          COALESCE(e.payload->'tokenOut'->>'amount', '') ~ ${POSITIVE_NUMBER_REGEX_SQL}
                           AND LOWER(e.payload->'tokenOut'->>'address') IN (SELECT address FROM priced_tokens)
                       )
                   )
               )
               OR (
-                  CASE
-                      WHEN (e.payload->'fee'->>'amount') ~ ${NUMERIC_STRING_REGEX}
-                      THEN (e.payload->'fee'->>'amount')::double precision
-                      ELSE 0
-                  END > 0
-                  AND CASE
-                      WHEN (e.payload->'fee'->>'valueUSD') ~ ${NUMERIC_STRING_REGEX}
-                      THEN (e.payload->'fee'->>'valueUSD')::double precision
-                      ELSE 0
-                  END <= 0
+                  COALESCE(e.payload->'fee'->>'amount', '') ~ ${POSITIVE_NUMBER_REGEX_SQL}
+                  AND NOT (COALESCE(e.payload->'fee'->>'valueUSD', '') ~ ${POSITIVE_NUMBER_REGEX_SQL})
                   AND LOWER(e.payload->'fee'->>'address') IN (SELECT address FROM priced_tokens)
               )
               OR (
                   e.payload ? 'dynamicFee'
-                  AND CASE
-                      WHEN (e.payload->'dynamicFee'->>'amount') ~ ${NUMERIC_STRING_REGEX}
-                      THEN (e.payload->'dynamicFee'->>'amount')::double precision
-                      ELSE 0
-                  END > 0
-                  AND CASE
-                      WHEN (e.payload->'dynamicFee'->>'valueUSD') ~ ${NUMERIC_STRING_REGEX}
-                      THEN (e.payload->'dynamicFee'->>'valueUSD')::double precision
-                      ELSE 0
-                  END <= 0
+                  AND COALESCE(e.payload->'dynamicFee'->>'amount', '') ~ ${POSITIVE_NUMBER_REGEX_SQL}
+                  AND NOT (COALESCE(e.payload->'dynamicFee'->>'valueUSD', '') ~ ${POSITIVE_NUMBER_REGEX_SQL})
                   AND LOWER(e.payload->'dynamicFee'->>'address') IN (SELECT address FROM priced_tokens)
               )
               OR (
                   e.payload ? 'surplus'
-                  AND CASE
-                      WHEN (e.payload->'surplus'->>'amount') ~ ${NUMERIC_STRING_REGEX}
-                      THEN (e.payload->'surplus'->>'amount')::double precision
-                      ELSE 0
-                  END > 0
-                  AND CASE
-                      WHEN (e.payload->'surplus'->>'valueUSD') ~ ${NUMERIC_STRING_REGEX}
-                      THEN (e.payload->'surplus'->>'valueUSD')::double precision
-                      ELSE 0
-                  END <= 0
+                  AND COALESCE(e.payload->'surplus'->>'amount', '') ~ ${POSITIVE_NUMBER_REGEX_SQL}
+                  AND NOT (COALESCE(e.payload->'surplus'->>'valueUSD', '') ~ ${POSITIVE_NUMBER_REGEX_SQL})
                   AND LOWER(e.payload->'surplus'->>'address') IN (SELECT address FROM priced_tokens)
               )
           )
@@ -596,13 +590,245 @@ async function backfillSwapEvent(
 }
 
 /**
+ * Locks candidate event rows in deterministic `id ASC` order (`SELECT ... FOR UPDATE`), merges only
+ * fields that are still unpriced on the live row using the already-warmed resolver, and persists
+ * updates within the same transaction so overlapping backfills can never clobber each other's valuations.
+ *
+ * When `recordSwapAggregateRefreshes` is true, also durably records each repaired swap's
+ * `(chain, poolId, dayTimestamp)` in `PrismaPoolSwapAggregateRefresh` within the same transaction
+ * so snapshot, rolling volume/fee, and lifetime refreshes survive crashes/failures and retry cleanly.
+ */
+async function applyLockedEventUpdates<T extends JoinExitEvent | SwapEvent>(
+    chain: Chain,
+    candidateIds: string[],
+    mergeEvent: (event: T) => Promise<{ valueUSD: number; payload: Prisma.InputJsonValue } | null>,
+    recordSwapAggregateRefreshes: boolean,
+): Promise<T[]> {
+    const updatedEvents: T[] = [];
+    const chunks = _.chunk(candidateIds, UPDATE_CHUNK_SIZE);
+
+    for (const chunkIds of chunks) {
+        const sortedChunkIds = [...chunkIds].sort();
+        const chunkUpdated = await prisma.$transaction(
+            async (tx) => {
+                const lockedRows = await tx.$queryRaw<T[]>(Prisma.sql`
+                    SELECT
+                        id,
+                        tx,
+                        type,
+                        chain,
+                        "poolId",
+                        "userAddress",
+                        "blockNumber",
+                        "blockTimestamp",
+                        "logIndex",
+                        "protocolVersion",
+                        "valueUSD",
+                        payload
+                    FROM "PartitionedPoolEvent"
+                    WHERE chain = ${chain}::"Chain"
+                      AND id = ANY(${sortedChunkIds})
+                    ORDER BY id ASC
+                    FOR UPDATE
+                `);
+
+                const committed: T[] = [];
+                const writes: Promise<unknown>[] = [];
+                for (const liveEvent of lockedRows) {
+                    const merged = await mergeEvent(liveEvent);
+                    if (!merged) continue;
+
+                    committed.push(liveEvent);
+                    writes.push(
+                        tx.prismaPoolEvent.update({
+                            where: { id_chain: { id: liveEvent.id, chain } },
+                            data: {
+                                valueUSD: merged.valueUSD,
+                                payload: merged.payload,
+                            },
+                        }),
+                    );
+                }
+
+                if (writes.length > 0) {
+                    await Promise.all(writes);
+                }
+
+                if (recordSwapAggregateRefreshes && committed.length > 0) {
+                    const uniquePoolDays = new Map<string, { poolId: string; dayTimestamp: number }>();
+                    for (const liveEvent of committed) {
+                        const dayTimestamp = roundToMidnight(liveEvent.blockTimestamp);
+                        uniquePoolDays.set(`${liveEvent.poolId}:${dayTimestamp}`, {
+                            poolId: liveEvent.poolId,
+                            dayTimestamp,
+                        });
+                    }
+                    const sortedPoolDays = Array.from(uniquePoolDays.values()).sort(
+                        (a, b) => a.poolId.localeCompare(b.poolId) || a.dayTimestamp - b.dayTimestamp,
+                    );
+                    for (const { poolId, dayTimestamp } of sortedPoolDays) {
+                        await tx.prismaPoolSwapAggregateRefresh.upsert({
+                            where: {
+                                chain_poolId_dayTimestamp: { chain, poolId, dayTimestamp },
+                            },
+                            create: {
+                                chain,
+                                poolId,
+                                dayTimestamp,
+                                revision: 1,
+                            },
+                            update: {
+                                revision: { increment: 1 },
+                            },
+                        });
+                    }
+                }
+
+                return committed;
+            },
+            { timeout: LOCK_TRANSACTION_TIMEOUT_MS },
+        );
+
+        updatedEvents.push(...chunkUpdated);
+    }
+
+    return updatedEvents;
+}
+
+/**
+ * Drains durable pending `(chain, poolId, dayTimestamp)` aggregate refresh markers recorded when swaps
+ * were repaired, serialized per chain via `pg_advisory_xact_lock` inside a single transaction so an
+ * older refresh can never read stale daily totals and later overwrite a newer refresh's snapshot or
+ * lifetime metrics:
+ * - Acquires `pg_advisory_xact_lock` for the chain before reading markers or swap stats.
+ * - Refreshes rolling 24h/48h volume & fees for pools with pending days within the last 48h.
+ * - Recomputes swap aggregate columns (`volume24h`, `fees24h`, `surplus24h`, `swapsCount`) on existing
+ *   daily `PrismaPoolSnapshot` rows without overwriting historical TVL, share counts, or balances.
+ * - Refreshes pool lifetime totals (`lifetimeVolume`, `lifetimeSwapFees`, `swapsCount`).
+ * - Clears each pending marker only after all refreshes succeed AND only if its `revision` has not
+ *   been bumped by a concurrent swap repair in the meantime.
+ */
+async function drainPendingSwapAggregateRefreshes(
+    chain: Chain,
+    normalizedPoolIds: string[] | undefined,
+    options: { refreshVolumeAndFees: boolean; refreshSnapshots: boolean },
+): Promise<void> {
+    if (!options.refreshVolumeAndFees && !options.refreshSnapshots) {
+        return;
+    }
+
+    const chainLockKey = murmurhash.v3(chain) | 0;
+    await prisma.$transaction(
+        async (tx) => {
+            await tx.$executeRaw`SELECT pg_advisory_xact_lock(${SWAP_AGGREGATE_REFRESH_LOCK_NAMESPACE}::int4, ${chainLockKey}::int4)`;
+
+            const pending = await tx.prismaPoolSwapAggregateRefresh.findMany({
+                where: {
+                    chain,
+                    ...(normalizedPoolIds ? { poolId: { in: normalizedPoolIds } } : {}),
+                },
+                orderBy: [{ poolId: 'asc' }, { dayTimestamp: 'asc' }],
+            });
+            if (pending.length === 0) {
+                return;
+            }
+
+            const currentTimestamp = now();
+            const recentCutoffDay = roundToMidnight(daysAgo(2));
+            const eligibleRows = pending.filter((row) => row.dayTimestamp >= 0 && row.dayTimestamp <= currentTimestamp);
+            if (eligibleRows.length === 0) {
+                return;
+            }
+
+            const recentSwapPoolIds = Array.from(
+                new Set(eligibleRows.filter((row) => row.dayTimestamp >= recentCutoffDay).map((row) => row.poolId)),
+            );
+            const affectedSwapDaysByDay = new Map<number, Set<string>>();
+            const allPoolIds = new Set<string>();
+            for (const row of eligibleRows) {
+                allPoolIds.add(row.poolId);
+                const poolsForDay = affectedSwapDaysByDay.get(row.dayTimestamp) ?? new Set<string>();
+                poolsForDay.add(row.poolId);
+                affectedSwapDaysByDay.set(row.dayTimestamp, poolsForDay);
+            }
+
+            if (options.refreshVolumeAndFees && recentSwapPoolIds.length > 0) {
+                await updateVolumeAndFees(chain, recentSwapPoolIds, eventsRepository, tx);
+            }
+
+            if (options.refreshSnapshots) {
+                const snapshotUpdates: Promise<unknown>[] = [];
+                for (const [day, poolIdsSet] of affectedSwapDaysByDay.entries()) {
+                    const poolChunks = _.chunk(Array.from(poolIdsSet), SNAPSHOT_STATS_POOL_CHUNK_SIZE);
+                    for (const poolChunk of poolChunks) {
+                        const dailyStats = await eventsRepository.getDailySwapsStats(
+                            chain,
+                            day,
+                            day + secondsPerDay - 1,
+                            poolChunk,
+                            tx,
+                        );
+                        for (const stat of dailyStats) {
+                            if (stat.timestamp !== day || !poolIdsSet.has(stat.poolId)) {
+                                continue;
+                            }
+                            snapshotUpdates.push(
+                                tx.prismaPoolSnapshot.updateMany({
+                                    where: {
+                                        id: `${stat.poolId}-${day}`,
+                                        chain,
+                                    },
+                                    data: {
+                                        volume24h: Number(stat.volume24h || 0),
+                                        fees24h: Number(stat.fees24h || 0),
+                                        surplus24h: Number(stat.surplus24h || 0),
+                                        swapsCount: Number(stat.swapsCount || 0),
+                                    },
+                                }),
+                            );
+                        }
+                    }
+                }
+
+                for (const chunk of _.chunk(snapshotUpdates, 100)) {
+                    await Promise.all(chunk);
+                }
+
+                await updateLifetimeValues(chain, Array.from(allPoolIds), tx);
+            }
+
+            // Only clear durable refresh markers once BOTH rolling and snapshot/lifetime refreshes succeeded.
+            // Uses the same deterministic (poolId ASC, dayTimestamp ASC) order as applyLockedEventUpdates.
+            if (options.refreshVolumeAndFees && options.refreshSnapshots) {
+                for (const row of eligibleRows) {
+                    await tx.prismaPoolSwapAggregateRefresh.deleteMany({
+                        where: {
+                            chain,
+                            poolId: row.poolId,
+                            dayTimestamp: row.dayTimestamp,
+                            revision: row.revision,
+                        },
+                    });
+                }
+            }
+        },
+        { timeout: AGGREGATE_REFRESH_TIMEOUT_MS },
+    );
+}
+
+/**
  * Backfills missing USD valuations on stored pool events (`JOIN`, `EXIT`, `SWAP`) whose tokens
  * did not have a price when the event was originally synced but have a price now.
  *
- * Preserves already-priced token/swap components and resolves each missing token price from:
+ * Preserves already-priced token/swap components under a row-level `FOR UPDATE` lock-and-merge
+ * and resolves each missing token price from:
  * 1) the exact historical bucket in `PrismaTokenPrice`,
  * 2) the nearest historical `PrismaTokenPrice` point in time to `blockTimestamp`, or
  * 3) `PrismaTokenCurrentPrice` if no historical price rows exist.
+ *
+ * Swap repairs durably enqueue `(chain, poolId, dayTimestamp)` in the same transaction, and pending
+ * aggregate refreshes (rolling 24h/48h volume & fees, daily snapshot swap aggregates, and lifetime
+ * totals) are drained on every swap-enabled run so failures retry independently.
  */
 export async function backfillEventPrices(
     chain: Chain,
@@ -621,11 +847,10 @@ export async function backfillEventPrices(
     const includeSwaps = requestedTypes.includes(PoolEventType.SWAP);
     const batchSize = Math.max(1, options.batchSize ?? DEFAULT_BATCH_SIZE);
     const refreshVolumeAndFees = options.refreshVolumeAndFees ?? true;
+    const refreshSnapshots = options.refreshSnapshots ?? true;
 
     const hourlyCutoff = daysAgo(DAYS_OF_HOURLY_PRICES);
-    const volumeRefreshCutoff = daysAgo(2);
     const updatedPoolIds = new Set<string>();
-    const recentSwapPoolIds = new Set<string>();
     let updatedJoinExitCount = 0;
     let updatedSwapCount = 0;
 
@@ -650,26 +875,26 @@ export async function backfillEventPrices(
                 batch.map((event) => event.blockTimestamp),
             );
 
-            const operations: Prisma.PrismaPromise<unknown>[] = [];
+            // Resolve prices and warm nearest-historical gap caches outside any row lock.
+            const candidateIds: string[] = [];
             for (const event of batch) {
-                const updated = await backfillJoinExitEvent(event, resolver);
-                if (!updated) continue;
-
-                updatedJoinExitCount += 1;
-                updatedPoolIds.add(event.poolId);
-                operations.push(
-                    prisma.prismaPoolEvent.update({
-                        where: { id_chain: { id: event.id, chain } },
-                        data: {
-                            valueUSD: updated.valueUSD,
-                            payload: updated.payload as Prisma.InputJsonValue,
-                        },
-                    }),
-                );
+                const preview = await backfillJoinExitEvent(event, resolver);
+                if (preview) {
+                    candidateIds.push(event.id);
+                }
             }
 
-            if (operations.length > 0) {
-                await prismaBulkExecuteOperations(operations, true, UPDATE_CHUNK_SIZE);
+            if (candidateIds.length > 0) {
+                const committed = await applyLockedEventUpdates<JoinExitEvent>(
+                    chain,
+                    candidateIds,
+                    (liveEvent) => backfillJoinExitEvent(liveEvent, resolver),
+                    false,
+                );
+                for (const event of committed) {
+                    updatedJoinExitCount += 1;
+                    updatedPoolIds.add(event.poolId);
+                }
             }
 
             if (batch.length < batchSize) {
@@ -705,29 +930,26 @@ export async function backfillEventPrices(
                 batch.map((event) => event.blockTimestamp),
             );
 
-            const operations: Prisma.PrismaPromise<unknown>[] = [];
+            // Resolve prices and warm nearest-historical gap caches outside any row lock.
+            const candidateIds: string[] = [];
             for (const event of batch) {
-                const updated = await backfillSwapEvent(event, resolver);
-                if (!updated) continue;
-
-                updatedSwapCount += 1;
-                updatedPoolIds.add(event.poolId);
-                if (event.blockTimestamp >= volumeRefreshCutoff) {
-                    recentSwapPoolIds.add(event.poolId);
+                const preview = await backfillSwapEvent(event, resolver);
+                if (preview) {
+                    candidateIds.push(event.id);
                 }
-                operations.push(
-                    prisma.prismaPoolEvent.update({
-                        where: { id_chain: { id: event.id, chain } },
-                        data: {
-                            valueUSD: updated.valueUSD,
-                            payload: updated.payload as Prisma.InputJsonValue,
-                        },
-                    }),
-                );
             }
 
-            if (operations.length > 0) {
-                await prismaBulkExecuteOperations(operations, true, UPDATE_CHUNK_SIZE);
+            if (candidateIds.length > 0) {
+                const committed = await applyLockedEventUpdates<SwapEvent>(
+                    chain,
+                    candidateIds,
+                    (liveEvent) => backfillSwapEvent(liveEvent, resolver),
+                    true,
+                );
+                for (const event of committed) {
+                    updatedSwapCount += 1;
+                    updatedPoolIds.add(event.poolId);
+                }
             }
 
             if (batch.length < batchSize) {
@@ -741,10 +963,13 @@ export async function backfillEventPrices(
                 id: last.id,
             };
         }
-    }
 
-    if (refreshVolumeAndFees && recentSwapPoolIds.size > 0) {
-        await updateVolumeAndFees(chain, Array.from(recentSwapPoolIds));
+        // Always drain pending swap aggregate refreshes even when 0 new unpriced swaps were found
+        // in this run so a prior failed snapshot/volume/lifetime refresh retries cleanly.
+        await drainPendingSwapAggregateRefreshes(chain, normalizedPoolIds, {
+            refreshVolumeAndFees,
+            refreshSnapshots,
+        });
     }
 
     if (updatedJoinExitCount > 0 || updatedSwapCount > 0) {
@@ -764,132 +989,19 @@ export async function backfillEventPrices(
 }
 
 /**
- * Captures the currently priced token addresses (`price > 0`) per chain so callers can diff
- * which tokens transitioned from unpriced to priced across a pricing run.
+ * Runs all-time event-price backfill (`JOIN`, `EXIT`, and indexed unpriced `SWAP` events)
+ * across every configured chain, isolating per-chain failures so one failing chain does not
+ * block healthy chains.
  */
-export async function snapshotPricedTokens(chains: Chain[]): Promise<Map<Chain, Set<string>>> {
-    const map = new Map<Chain, Set<string>>();
-    for (const chain of chains) {
-        map.set(chain, new Set<string>());
-    }
-    if (chains.length === 0) {
-        return map;
-    }
-
-    const rows = await prisma.prismaTokenCurrentPrice.findMany({
-        where: {
-            chain: { in: chains },
-            price: { gt: 0, lt: MAX_FINITE_PRICE },
-        },
-        select: {
-            chain: true,
-            tokenAddress: true,
-        },
-    });
-
-    for (const row of rows) {
-        const set = map.get(row.chain) ?? new Set<string>();
-        set.add(row.tokenAddress.toLowerCase());
-        map.set(row.chain, set);
-    }
-
-    return map;
-}
-
-/**
- * Runs periodic event-price backfill after a token price update on a chain:
- * - All-time `JOIN` / `EXIT` events (small table slice; catches both newly priced tokens and
- *   already-existing unpriced adds/removes regardless of age).
- * - Recent 48h `SWAP` events (heals pool-init/ingest races and keeps 24h/48h volume/fee stats fresh).
- * - All-time `SWAP` events for pools containing any token that just transitioned from unpriced to priced.
- */
-export async function backfillEventPricesForPriceUpdate(
-    chain: Chain,
-    newlyPricedTokenAddresses: string[] = [],
-): Promise<BackfillEventPricesResult> {
-    const joinExitResult = await backfillEventPrices(chain, {
-        types: [PoolEventType.JOIN, PoolEventType.EXIT],
-        refreshVolumeAndFees: false,
-    });
-
-    const recentSwapResult = await backfillEventPrices(chain, {
-        types: [PoolEventType.SWAP],
-        sinceTimestamp: daysAgo(2),
-    });
-
-    let historicalSwapResult: BackfillEventPricesResult = {
-        updatedJoinExitCount: 0,
-        updatedSwapCount: 0,
-        updatedPoolIds: [],
-    };
-
-    const normalizedNewTokens = [...new Set(newlyPricedTokenAddresses.filter(Boolean).map((a) => a.toLowerCase()))];
-    if (normalizedNewTokens.length > 0) {
-        const poolTokens = await prisma.prismaPoolToken.findMany({
-            where: {
-                chain,
-                address: { in: normalizedNewTokens },
-            },
-            select: { poolId: true },
-            distinct: ['poolId'],
-        });
-        const affectedPoolIds = poolTokens.map((pt) => pt.poolId);
-        if (affectedPoolIds.length > 0) {
-            historicalSwapResult = await backfillEventPrices(chain, {
-                types: [PoolEventType.SWAP],
-                poolIds: affectedPoolIds,
-            });
-        }
-    }
-
-    return {
-        updatedJoinExitCount: joinExitResult.updatedJoinExitCount,
-        updatedSwapCount: recentSwapResult.updatedSwapCount + historicalSwapResult.updatedSwapCount,
-        updatedPoolIds: Array.from(
-            new Set([
-                ...joinExitResult.updatedPoolIds,
-                ...recentSwapResult.updatedPoolIds,
-                ...historicalSwapResult.updatedPoolIds,
-            ]),
-        ),
-    };
-}
-
-/**
- * Diffs priced tokens before/after a multi-chain price update and runs per-chain event backfill,
- * isolating per-chain failures so one failing chain does not block healthy chains.
- */
-export async function backfillEventPricesAfterPriceUpdate(
-    chains: Chain[],
-    pricedBefore?: Map<Chain, Set<string>>,
-): Promise<void> {
+export async function backfillEventPricesForChains(chains: Chain[]): Promise<void> {
     if (chains.length === 0) {
         return;
-    }
-
-    let pricedAfter: Map<Chain, Set<string>> | undefined;
-    if (pricedBefore) {
-        try {
-            pricedAfter = await snapshotPricedTokens(chains);
-        } catch (error) {
-            logger.error('Failed to snapshot priced tokens after price update', { chains, err: error });
-        }
     }
 
     const errors: Error[] = [];
     for (const chain of chains) {
         try {
-            const newlyPriced: string[] = [];
-            if (pricedBefore && pricedAfter) {
-                const beforeSet = pricedBefore.get(chain) ?? new Set<string>();
-                const afterSet = pricedAfter.get(chain) ?? new Set<string>();
-                for (const address of afterSet) {
-                    if (!beforeSet.has(address)) {
-                        newlyPriced.push(address);
-                    }
-                }
-            }
-            await backfillEventPricesForPriceUpdate(chain, newlyPriced);
+            await backfillEventPrices(chain);
         } catch (error) {
             logger.error('Failed to backfill pool event prices for chain', { chain, err: error });
             errors.push(error instanceof Error ? error : new Error(`Unknown error: ${error}`));

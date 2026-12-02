@@ -568,50 +568,31 @@ describe('updateTokenPricesForAllChains', () => {
         vi.restoreAllMocks();
     });
 
-    it('snapshots priced tokens, updates prices, and backfills unpriced pool events', async () => {
+    it('updates prices and runs all-time event price backfill across chains', async () => {
         const callOrder: string[] = [];
-        const pricedBefore = new Map<Chain, Set<string>>([[Chain.MAINNET, new Set()]]);
-        const snapshotSpy = vi.spyOn(backfillModule, 'snapshotPricedTokens').mockImplementation(async () => {
-            callOrder.push('snapshotPricedTokens');
-            return pricedBefore;
-        });
         const updateSpy = vi
             .spyOn(pricingServiceModule.PricingService.prototype, 'updatePricesForChains')
             .mockImplementation(async () => {
                 callOrder.push('updatePricesForChains');
             });
-        const backfillSpy = vi
-            .spyOn(backfillModule, 'backfillEventPricesAfterPriceUpdate')
-            .mockImplementation(async () => {
-                callOrder.push('backfillEventPricesAfterPriceUpdate');
-            });
+        const backfillSpy = vi.spyOn(backfillModule, 'backfillEventPricesForChains').mockImplementation(async () => {
+            callOrder.push('backfillEventPricesForChains');
+        });
 
         await updateTokenPricesForAllChains([Chain.MAINNET]);
 
-        expect(snapshotSpy).toHaveBeenCalledWith([Chain.MAINNET]);
         expect(updateSpy).toHaveBeenCalledWith([Chain.MAINNET]);
-        expect(backfillSpy).toHaveBeenCalledWith([Chain.MAINNET], pricedBefore);
-        expect(callOrder).toEqual([
-            'snapshotPricedTokens',
-            'updatePricesForChains',
-            'backfillEventPricesAfterPriceUpdate',
-        ]);
+        expect(backfillSpy).toHaveBeenCalledWith([Chain.MAINNET]);
+        expect(callOrder).toEqual(['updatePricesForChains', 'backfillEventPricesForChains']);
     });
 
     it('still runs event price backfill even if updatePricesForChains reports a chain error, then rethrows', async () => {
-        const pricedBefore = new Map<Chain, Set<string>>([
-            [Chain.MAINNET, new Set()],
-            [Chain.SEPOLIA, new Set()],
-        ]);
-        vi.spyOn(backfillModule, 'snapshotPricedTokens').mockResolvedValue(pricedBefore);
         vi.spyOn(pricingServiceModule.PricingService.prototype, 'updatePricesForChains').mockRejectedValue(
             new Error('sepolia failed'),
         );
-        const backfillSpy = vi
-            .spyOn(backfillModule, 'backfillEventPricesAfterPriceUpdate')
-            .mockResolvedValue(undefined);
+        const backfillSpy = vi.spyOn(backfillModule, 'backfillEventPricesForChains').mockResolvedValue(undefined);
 
         await expect(updateTokenPricesForAllChains([Chain.MAINNET, Chain.SEPOLIA])).rejects.toThrow('sepolia failed');
-        expect(backfillSpy).toHaveBeenCalledWith([Chain.MAINNET, Chain.SEPOLIA], pricedBefore);
+        expect(backfillSpy).toHaveBeenCalledWith([Chain.MAINNET, Chain.SEPOLIA]);
     });
 });

@@ -392,6 +392,24 @@ describe('updateVolumeAndFees, updateLifetimeValues, ProtocolService, and USD en
         expect(mockPoolDynamicDataUpdate).not.toHaveBeenCalled();
         expect(mockTransaction).not.toHaveBeenCalled();
 
+        // Scoped poolIds filters both snapshot groupBy and dynamicData queries
+        mockPoolSnapshotGroupBy.mockClear();
+        mockPoolDynamicDataFindMany.mockClear();
+        mockPoolDynamicDataFindMany.mockResolvedValueOnce([
+            { poolId: '0xpool1', lifetimeSwapFees: 0.02, lifetimeVolume: 3.05, swapsCount: 3 },
+        ]);
+        await updateLifetimeValues(Chain.SEPOLIA, ['0xPool1']);
+        expect(mockPoolSnapshotGroupBy).toHaveBeenCalledWith(
+            expect.objectContaining({
+                where: { chain: Chain.SEPOLIA, poolId: { in: ['0xpool1'] } },
+            }),
+        );
+        expect(mockPoolDynamicDataFindMany).toHaveBeenCalledWith(
+            expect.objectContaining({
+                where: { chain: Chain.SEPOLIA, poolId: { in: ['0xpool1'] } },
+            }),
+        );
+
         mockPoolFindMany.mockResolvedValue([{ id: '0xpool1', chain: Chain.SEPOLIA }]);
         mockPoolDynamicDataFindMany.mockResolvedValue([
             {

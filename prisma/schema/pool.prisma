@@ -258,6 +258,19 @@ model PrismaPoolEvent {
     @@index([chain, type, blockTimestamp(sort: Desc), blockNumber(sort: Desc), logIndex(sort: Desc)])
     @@index([chain, poolId, blockTimestamp(sort: Desc), blockNumber(sort: Desc), logIndex(sort: Desc)])
     @@index([chain, userAddress])
-    
+    // Partial index PartitionedPoolEvent_unpriced_swap_idx is managed via SQL migration 20261201184500_add_event_price_backfill_support.
+
     @@map("PartitionedPoolEvent")
+}
+
+model PrismaPoolSwapAggregateRefresh {
+    @@id([chain, poolId, dayTimestamp])
+
+    chain        Chain
+    poolId       String
+    dayTimestamp Int
+    revision     Int      @default(1)
+    updatedAt    DateTime @updatedAt @default(now())
+
+    @@index([chain, dayTimestamp])
 }
