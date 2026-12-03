@@ -104,6 +104,9 @@ export async function run(job: string = process.argv[2], chainId: string = proce
         return EventController().updateVolumeAndFees(getChain());
     } else if (job === 'backfill-event-prices') {
         return EventController().backfillEventPrices(getChain());
+    } else if (job === 'backfill-swap-attribution-v3') {
+        const dryRun = process.argv[4] === '--dry-run';
+        return EventController().backfillSwapAttributionV3(getChain(), { dryRun });
     } else if (job === 'update-liquidity-24h-ago-v3') {
         return PoolController().updateLiquidity24hAgoV3(getChain());
     } else if (job === 'sync-bpt-balances') {

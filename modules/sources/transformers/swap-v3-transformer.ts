@@ -3,6 +3,20 @@ import { SwapFragment } from '../subgraphs/vault/generated/types';
 import { Chain } from '@prisma/client';
 import { SwapEvent } from '../../../prisma/prisma-types';
 
+/** Normalizes swap attribution fields from a subgraph Swap into the stored payload patch. */
+export function extractSwapAttribution(swap: Pick<SwapFragment, 'tokenSenders' | 'txTo'>): {
+    tokenSenders?: string[];
+    txTo?: string;
+} {
+    const tokenSenders = (swap.tokenSenders ?? []).map((address) => address.toLowerCase()).filter(Boolean);
+    const txTo = swap.txTo ? swap.txTo.toLowerCase() : null;
+
+    return {
+        ...(tokenSenders.length > 0 ? { tokenSenders } : {}),
+        ...(txTo ? { txTo } : {}),
+    };
+}
+
 /**
  * Takes V3 subgraph swaps and transforms them into DB entries
  *
@@ -46,6 +60,7 @@ export function swapV3Transformer(swaps: SwapFragment[], chain: Chain): SwapEven
                 address: swap.tokenOut,
                 amount: swap.tokenAmountOut,
             },
+            ...extractSwapAttribution(swap),
         },
     }));
 }

@@ -1,5 +1,8 @@
+import { Chain } from '@prisma/client';
 import { poolService } from '../../../../modules/pool/pool.service';
 import { PoolAggregatorLoader } from '../../../../modules/pool/lib/pool-aggregator-loader';
+import { getAggregatorLookup, resolveSwapAggregator } from '../../../../modules/content/lib/aggregators';
+import { GqlPoolSwapEventV3WithAttribution } from '../../../../modules/controllers/event-query-controller';
 import { GqlChain, Resolvers } from '../generated-schema';
 import { EventsQueryController } from '../../../../modules/controllers';
 import graphqlFields from 'graphql-fields';
@@ -54,6 +57,16 @@ const balancerResolvers: Resolvers = {
                 totalSurplus: `0`,
                 holdersCount: `0`,
             }));
+        },
+    },
+    GqlPoolSwapEventV3: {
+        aggregator: async (parent) => {
+            const tokenSenders = (parent as GqlPoolSwapEventV3WithAttribution).tokenSenders;
+            if (!tokenSenders || tokenSenders.length === 0) {
+                return null;
+            }
+            const lookup = await getAggregatorLookup();
+            return resolveSwapAggregator(parent.chain as Chain, tokenSenders, lookup);
         },
     },
 };

@@ -10,6 +10,10 @@ import { GraphQLError } from 'graphql';
 import { JoinExitEvent, SwapEvent } from '../../prisma/prisma-types';
 import { eventsRepository } from '../repositories/events';
 
+export type GqlPoolSwapEventV3WithAttribution = GqlPoolSwapEventV3 & {
+    tokenSenders?: string[];
+};
+
 const parseJoinExit = (event: JoinExitEvent): GqlPoolAddRemoveEventV3 => {
     return {
         __typename: 'GqlPoolAddRemoveEventV3',
@@ -27,7 +31,7 @@ const parseJoinExit = (event: JoinExitEvent): GqlPoolAddRemoveEventV3 => {
     };
 };
 
-const parseSwap = (event: SwapEvent): GqlPoolSwapEventV3 => {
+const parseSwap = (event: SwapEvent): GqlPoolSwapEventV3WithAttribution => {
     return {
         __typename: 'GqlPoolSwapEventV3',
         ...event,
@@ -47,6 +51,7 @@ const parseSwap = (event: SwapEvent): GqlPoolSwapEventV3 => {
             ...event.payload.fee,
             valueUSD: Number(event.payload.fee.valueUSD),
         },
+        tokenSenders: event.payload.tokenSenders,
     };
 };
 
@@ -70,7 +75,7 @@ export function EventsQueryController(env = process.env) {
             first,
             skip,
             where,
-        }: QueryPoolEventsArgs): Promise<(GqlPoolSwapEventV3 | GqlPoolAddRemoveEventV3)[]> => {
+        }: QueryPoolEventsArgs): Promise<(GqlPoolSwapEventV3WithAttribution | GqlPoolAddRemoveEventV3)[]> => {
             // Setting default values
             first = Math.min(1000, first ?? 1000); // Limiting to 1000 items
             skip = skip ?? 0;

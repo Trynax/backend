@@ -11,6 +11,8 @@ fragment Swap on Swap {
     swapFeeToken
     swapFeeDeltaAmount
     user
+    tokenSenders
+    txTo
     blockNumber
     logIndex
     blockTimestamp

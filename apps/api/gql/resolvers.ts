@@ -12,4 +12,5 @@ export const resolvers = {
         ...sorResolver.Query,
         ...tokenResolver.Query,
     },
+    GqlPoolSwapEventV3: poolResolver.GqlPoolSwapEventV3!,
 };

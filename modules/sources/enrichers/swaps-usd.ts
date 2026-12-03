@@ -111,6 +111,8 @@ export async function swapsUsd(
                           valueUSD: String(surplusTokenPrice * parseFloat(swap.payload.surplus.amount)),
                       }
                     : undefined,
+                ...(swap.payload.tokenSenders ? { tokenSenders: swap.payload.tokenSenders } : {}),
+                ...(swap.payload.txTo ? { txTo: swap.payload.txTo } : {}),
             };
 
             const valueUSD =
