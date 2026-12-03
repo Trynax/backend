@@ -8,6 +8,7 @@ import {
 import { Chain, PoolEventType } from '@prisma/client';
 import { GraphQLError } from 'graphql';
 import { JoinExitEvent, SwapEvent } from '../../prisma/prisma-types';
+import { AggregatorLookup, getAggregatorLookup, resolveSwapAggregator } from '../content/lib/aggregators';
 import { eventsRepository } from '../repositories/events';
 
 const parseJoinExit = (event: JoinExitEvent): GqlPoolAddRemoveEventV3 => {
@@ -27,7 +28,7 @@ const parseJoinExit = (event: JoinExitEvent): GqlPoolAddRemoveEventV3 => {
     };
 };
 
-const parseSwap = (event: SwapEvent): GqlPoolSwapEventV3 => {
+const parseSwap = (event: SwapEvent, aggregatorLookup: AggregatorLookup): GqlPoolSwapEventV3 => {
     return {
         __typename: 'GqlPoolSwapEventV3',
         ...event,
@@ -47,6 +48,7 @@ const parseSwap = (event: SwapEvent): GqlPoolSwapEventV3 => {
             ...event.payload.fee,
             valueUSD: Number(event.payload.fee.valueUSD),
         },
+        aggregator: resolveSwapAggregator(event.chain, event.payload.tokenSenders, aggregatorLookup),
     };
 };
 
@@ -114,8 +116,18 @@ export function EventsQueryController(env = process.env) {
                 offset: skip,
             });
 
+            const hasSwapSenders = dbEvents.some(
+                (event) =>
+                    event.type === 'SWAP' &&
+                    Array.isArray((event as SwapEvent).payload?.tokenSenders) &&
+                    ((event as SwapEvent).payload?.tokenSenders?.length ?? 0) > 0,
+            );
+            const aggregatorLookup = hasSwapSenders ? await getAggregatorLookup() : new Map();
+
             const results = dbEvents.map((event) =>
-                event.type === 'SWAP' ? parseSwap(event as SwapEvent) : parseJoinExit(event as JoinExitEvent),
+                event.type === 'SWAP'
+                    ? parseSwap(event as SwapEvent, aggregatorLookup)
+                    : parseJoinExit(event as JoinExitEvent),
             );
 
             return results;

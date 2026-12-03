@@ -1069,6 +1069,16 @@ type GqlPoolAddRemoveEventV3 implements GqlPoolEvent {
 }
 
 """
+Aggregator attribution metadata for a swap event.
+"""
+type GqlPoolSwapAggregator {
+    id: String!
+    name: String!
+    logoUrl: String!
+    url: String
+}
+
+"""
 Represents an event that occurs when a swap is made in a pool.
 """
 type GqlPoolSwapEventV3 implements GqlPoolEvent {
@@ -1132,4 +1142,8 @@ type GqlPoolSwapEventV3 implements GqlPoolEvent {
     The fee that this swap generated.
     """
     fee: GqlPoolEventAmount!
+    """
+    Aggregator that routed the swap, if matched against Frontier aggregator metadata.
+    """
+    aggregator: GqlPoolSwapAggregator
 }

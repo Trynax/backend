@@ -10,5 +10,6 @@ export const contentSources = {
     hookTags: github('frontier-fi/metadata', 'hooks/index.json'),
     erc4626Tags: github('frontier-fi/metadata', 'erc4626/index.json'),
     erc4626BufferBlocklist: github('frontier-fi/metadata', 'erc4626/bufferblocklist.json'),
+    aggregators: github('frontier-fi/metadata', 'aggregators/index.json'),
     blockedTokens: github('frontier-fi/blocklist', 'tokens/blocked.csv'),
 };

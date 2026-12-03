@@ -39,6 +39,8 @@ export type SwapEvent = PrismaPoolEvent & {
             address: string;
             amount: string;
         };
+        tokenSenders?: string[];
+        txTo?: string | null;
     };
 };
 
