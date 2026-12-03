@@ -8,8 +8,11 @@ import {
 import { Chain, PoolEventType } from '@prisma/client';
 import { GraphQLError } from 'graphql';
 import { JoinExitEvent, SwapEvent } from '../../prisma/prisma-types';
-import { AggregatorLookup, getAggregatorLookup, resolveSwapAggregator } from '../content/lib/aggregators';
 import { eventsRepository } from '../repositories/events';
+
+export type GqlPoolSwapEventV3WithAttribution = GqlPoolSwapEventV3 & {
+    tokenSenders?: string[];
+};
 
 const parseJoinExit = (event: JoinExitEvent): GqlPoolAddRemoveEventV3 => {
     return {
@@ -28,7 +31,7 @@ const parseJoinExit = (event: JoinExitEvent): GqlPoolAddRemoveEventV3 => {
     };
 };
 
-const parseSwap = (event: SwapEvent, aggregatorLookup: AggregatorLookup): GqlPoolSwapEventV3 => {
+const parseSwap = (event: SwapEvent): GqlPoolSwapEventV3WithAttribution => {
     return {
         __typename: 'GqlPoolSwapEventV3',
         ...event,
@@ -48,7 +51,7 @@ const parseSwap = (event: SwapEvent, aggregatorLookup: AggregatorLookup): GqlPoo
             ...event.payload.fee,
             valueUSD: Number(event.payload.fee.valueUSD),
         },
-        aggregator: resolveSwapAggregator(event.chain, event.payload.tokenSenders, aggregatorLookup),
+        tokenSenders: event.payload.tokenSenders,
     };
 };
 
@@ -72,7 +75,7 @@ export function EventsQueryController(env = process.env) {
             first,
             skip,
             where,
-        }: QueryPoolEventsArgs): Promise<(GqlPoolSwapEventV3 | GqlPoolAddRemoveEventV3)[]> => {
+        }: QueryPoolEventsArgs): Promise<(GqlPoolSwapEventV3WithAttribution | GqlPoolAddRemoveEventV3)[]> => {
             // Setting default values
             first = Math.min(1000, first ?? 1000); // Limiting to 1000 items
             skip = skip ?? 0;
@@ -116,18 +119,8 @@ export function EventsQueryController(env = process.env) {
                 offset: skip,
             });
 
-            const hasSwapSenders = dbEvents.some(
-                (event) =>
-                    event.type === 'SWAP' &&
-                    Array.isArray((event as SwapEvent).payload?.tokenSenders) &&
-                    ((event as SwapEvent).payload?.tokenSenders?.length ?? 0) > 0,
-            );
-            const aggregatorLookup = hasSwapSenders ? await getAggregatorLookup() : new Map();
-
             const results = dbEvents.map((event) =>
-                event.type === 'SWAP'
-                    ? parseSwap(event as SwapEvent, aggregatorLookup)
-                    : parseJoinExit(event as JoinExitEvent),
+                event.type === 'SWAP' ? parseSwap(event as SwapEvent) : parseJoinExit(event as JoinExitEvent),
             );
 
             return results;
