@@ -1,5 +1,5 @@
 {
     "extends": "./tsconfig.json",
-    "include": ["**/*.test.ts", "**/*.spec.ts", "**/*.e2e.ts", "scripts/**/*.ts"],
+    "include": ["**/*.test.ts", "**/*.spec.ts", "**/*.db.ts", "**/*.e2e.ts", "test/db/**/*.ts", "scripts/**/*.ts"],
     "exclude": ["node_modules", "debug"]
 }
