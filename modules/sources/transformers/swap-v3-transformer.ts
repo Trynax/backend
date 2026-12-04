@@ -4,9 +4,13 @@ import { Chain } from '@prisma/client';
 import { SwapEvent } from '../../../prisma/prisma-types';
 
 /** Normalizes swap attribution fields from a subgraph Swap into the stored payload patch. */
-export function extractSwapAttribution(swap: Pick<SwapFragment, 'tokenSenders' | 'txTo'>): {
+export function extractSwapAttribution(
+    swap: Pick<SwapFragment, 'tokenSenders' | 'txTo'>,
+    txSwapCount?: number,
+): {
     tokenSenders?: string[];
     txTo?: string;
+    txSwapCount?: number;
 } {
     const tokenSenders = (swap.tokenSenders ?? []).map((address) => address.toLowerCase()).filter(Boolean);
     const txTo = swap.txTo ? swap.txTo.toLowerCase() : null;
@@ -14,6 +18,7 @@ export function extractSwapAttribution(swap: Pick<SwapFragment, 'tokenSenders' |
     return {
         ...(tokenSenders.length > 0 ? { tokenSenders } : {}),
         ...(txTo ? { txTo } : {}),
+        ...(txSwapCount && txSwapCount > 1 ? { txSwapCount } : {}),
     };
 }
 
@@ -25,6 +30,8 @@ export function extractSwapAttribution(swap: Pick<SwapFragment, 'tokenSenders' |
  * @returns
  */
 export function swapV3Transformer(swaps: SwapFragment[], chain: Chain): SwapEvent[] {
+    const txSwapCounts = _.countBy(swaps, (swap) => swap.transactionHash.toLowerCase());
+
     return swaps.map((swap) => ({
         id: swap.id, // tx + logIndex
         tx: swap.transactionHash,
@@ -60,7 +67,7 @@ export function swapV3Transformer(swaps: SwapFragment[], chain: Chain): SwapEven
                 address: swap.tokenOut,
                 amount: swap.tokenAmountOut,
             },
-            ...extractSwapAttribution(swap),
+            ...extractSwapAttribution(swap, txSwapCounts[swap.transactionHash.toLowerCase()]),
         },
     }));
 }

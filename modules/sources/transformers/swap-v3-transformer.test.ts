@@ -40,5 +40,21 @@ describe('swapV3Transformer', () => {
 
         expect(event.payload.tokenSenders).toBeUndefined();
         expect(event.payload.txTo).toBeUndefined();
+        expect(event.payload.txSwapCount).toBeUndefined();
+    });
+
+    it('records txSwapCount only when multiple swaps share the same transactionHash', () => {
+        const events = swapV3Transformer(
+            [
+                makeSwapFragment({ id: '0xtx_multi_1', transactionHash: '0xTX_MULTI', logIndex: '1' }),
+                makeSwapFragment({ id: '0xtx_multi_2', transactionHash: '0xtx_multi', logIndex: '2' }),
+                makeSwapFragment({ id: '0xtx_single_1', transactionHash: '0xtx_single', logIndex: '3' }),
+            ],
+            Chain.MAINNET,
+        );
+
+        expect(events[0].payload.txSwapCount).toBe(2);
+        expect(events[1].payload.txSwapCount).toBe(2);
+        expect(events[2].payload.txSwapCount).toBeUndefined();
     });
 });

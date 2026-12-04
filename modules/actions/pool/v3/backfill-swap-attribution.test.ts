@@ -48,7 +48,8 @@ describe('backfillSwapAttribution', () => {
         const executeSpy = vi.spyOn(prisma, '$executeRaw').mockResolvedValue(2);
         const client = {
             getAllSwaps: vi.fn().mockResolvedValue([
-                makeSwap({ id: '0xswap1', transactionHash: '0xtx1' }),
+                makeSwap({ id: '0xswap1a', transactionHash: '0xtx1', logIndex: '1' }),
+                makeSwap({ id: '0xswap1b', transactionHash: '0xtx1', logIndex: '2' }),
                 makeSwap({ id: '0xswap2', transactionHash: '0xtx2', tokenSenders: [], txTo: null }),
                 makeSwap({
                     id: '0xswap3',
@@ -63,11 +64,11 @@ describe('backfillSwapAttribution', () => {
 
         expect(result).toEqual({
             chain: Chain.MAINNET,
-            scannedSubgraphSwaps: 3,
+            scannedSubgraphSwaps: 4,
             skippedAlreadyTraced: 0,
             tracedCallPaths: 0,
             failedTraces: 0,
-            candidateSwaps: 2,
+            candidateSwaps: 3,
             updatedRows: 2,
         });
         expect(querySpy).not.toHaveBeenCalled();
@@ -77,8 +78,11 @@ describe('backfillSwapAttribution', () => {
         expect(joinedSql).toContain('UPDATE "PartitionedPoolEvent" AS e');
         expect(joinedSql).toContain('SET payload = e.payload || v.patch');
         expect(joinedSql).not.toContain('valueUSD');
-        expect(JSON.stringify(sqlArg.values)).toContain('0x8f10b468b06c6fd214b65f87778827f7d113f996');
-        expect(JSON.stringify(sqlArg.values)).toContain('0xb3c45499aa0ad2ff5d586e7d473c75d5781c557b');
+        const serialized = JSON.stringify(sqlArg.values);
+        expect(serialized).toContain('0x8f10b468b06c6fd214b65f87778827f7d113f996');
+        expect(serialized).toContain('0xb3c45499aa0ad2ff5d586e7d473c75d5781c557b');
+        expect(JSON.parse(sqlArg.values[1] as string)).toMatchObject({ txSwapCount: 2 });
+        expect(JSON.parse(sqlArg.values[5] as string)).not.toHaveProperty('txSwapCount');
     });
 
     it('skips already-traced swaps, checkpoints DB writes per tx chunk, and reports failed traces', async () => {

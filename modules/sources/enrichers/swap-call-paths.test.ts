@@ -528,4 +528,75 @@ describe('swap-call-paths enricher', () => {
         expect(throttled.failedTxs).toBe(1);
         expect(always429).toHaveBeenCalledTimes(2); // 1 initial + 1 retry on tx0, then stopped
     });
+
+    it('enforces maxDurationMs and timeoutMs even when RPC headers arrive immediately and the body stalls', async () => {
+        const makeDelayedBodyFetch = (delayMs: number) =>
+            vi.fn().mockImplementation(async () => {
+                let timer: ReturnType<typeof setTimeout> | undefined;
+                const stream = new ReadableStream<Uint8Array>({
+                    start(controller) {
+                        timer = setTimeout(() => {
+                            const payload = JSON.stringify({
+                                jsonrpc: '2.0',
+                                id: 1,
+                                result: {
+                                    type: 'CALL',
+                                    to: ONEINCH_ROUTER,
+                                    calls: [
+                                        {
+                                            type: 'CALL',
+                                            to: VAULT,
+                                            logs: [
+                                                makeSwapLog(POOL_A, TOKEN_A, TOKEN_B, {
+                                                    position: '0x0',
+                                                    index: '0x1',
+                                                }),
+                                            ],
+                                        },
+                                    ],
+                                },
+                            });
+                            controller.enqueue(new TextEncoder().encode(payload));
+                            controller.close();
+                        }, delayMs);
+                    },
+                    cancel() {
+                        if (timer) clearTimeout(timer);
+                    },
+                });
+                return new Response(stream, {
+                    status: 200,
+                    headers: { 'content-type': 'application/json' },
+                });
+            });
+
+        const target = [
+            { id: 'swap-0', tx: '0xtx0', logIndex: 1, poolId: POOL_A, tokenIn: TOKEN_A, tokenOut: TOKEN_B },
+        ];
+
+        // Batch deadline cancels stalled body consumption
+        const startBatch = Date.now();
+        const batchTimedOut = await fetchSwapCallPaths(target, Chain.MAINNET, {
+            rpcUrl: 'https://rpc.example.invalid/key',
+            timeoutMs: 500,
+            maxDurationMs: 25,
+            maxRetries: 0,
+            fetchImpl: makeDelayedBodyFetch(250) as unknown as typeof fetch,
+        });
+        expect(Date.now() - startBatch).toBeLessThan(150);
+        expect(batchTimedOut.abortedReason).toBe('deadline');
+        expect(batchTimedOut.callPathsById.size).toBe(0);
+
+        // Per-request timeout cancels stalled body consumption
+        const startReq = Date.now();
+        const reqTimedOut = await fetchSwapCallPaths(target, Chain.MAINNET, {
+            rpcUrl: 'https://rpc.example.invalid/key',
+            timeoutMs: 25,
+            maxRetries: 0,
+            fetchImpl: makeDelayedBodyFetch(250) as unknown as typeof fetch,
+        });
+        expect(Date.now() - startReq).toBeLessThan(150);
+        expect(reqTimedOut.failedTxs).toBe(1);
+        expect(reqTimedOut.callPathsById.size).toBe(0);
+    });
 });

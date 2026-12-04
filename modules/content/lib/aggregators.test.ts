@@ -159,6 +159,73 @@ describe('aggregators metadata resolver', () => {
         );
         expect(ambiguousBatch.map((entry) => entry.id)).toEqual(['aggregator_cowswap']);
 
+        // Untraced multi-swap transaction (e.g. CoW + KyberSwap branch alongside CoW direct or
+        // unregistered private solver branch): returns only txTo match even if only 1 sender matches
+        const multiSwapCoWDirectAndKyber = resolveSwapAggregators(
+            Chain.MAINNET,
+            {
+                txTo: '0x9008d19f58aabd9ed0d60971565aa8510560ab41',
+                tokenSenders: [
+                    '0x9008d19f58aabd9ed0d60971565aa8510560ab41',
+                    '0x8f10b468b06c6fd214b65f87778827f7d113f996',
+                ],
+                txSwapCount: 2,
+            },
+            lookup,
+        );
+        expect(multiSwapCoWDirectAndKyber.map((entry) => entry.id)).toEqual(['aggregator_cowswap']);
+
+        const multiSwapSingleSender = resolveSwapAggregators(
+            Chain.MAINNET,
+            {
+                txTo: '0x9008d19f58aabd9ed0d60971565aa8510560ab41',
+                tokenSenders: ['0x8f10b468b06c6fd214b65f87778827f7d113f996'],
+                txSwapCount: 2,
+            },
+            lookup,
+        );
+        expect(multiSwapSingleSender.map((entry) => entry.id)).toEqual(['aggregator_cowswap']);
+
+        // Legacy row without txSwapCount where CoW funds one leg and KyberSwap funds another
+        const legacyCoWDirectAndKyber = resolveSwapAggregators(
+            Chain.MAINNET,
+            {
+                txTo: '0x9008d19f58aabd9ed0d60971565aa8510560ab41',
+                tokenSenders: [
+                    '0x9008d19f58aabd9ed0d60971565aa8510560ab41',
+                    '0x8f10b468b06c6fd214b65f87778827f7d113f996',
+                ],
+            },
+            lookup,
+        );
+        expect(legacyCoWDirectAndKyber.map((entry) => entry.id)).toEqual(['aggregator_cowswap']);
+
+        // Legacy row without txSwapCount where KyberSwap and an unregistered private solver both transfer
+        const legacyKyberAndPrivateSolver = resolveSwapAggregators(
+            Chain.MAINNET,
+            {
+                txTo: '0x9008d19f58aabd9ed0d60971565aa8510560ab41',
+                tokenSenders: [
+                    '0x8f10b468b06c6fd214b65f87778827f7d113f996',
+                    '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                ],
+            },
+            lookup,
+        );
+        expect(legacyKyberAndPrivateSolver.map((entry) => entry.id)).toEqual(['aggregator_cowswap']);
+
+        // Untraced multi-swap transaction with unknown txTo returns empty rather than leaking sibling
+        const multiSwapUnknownTxTo = resolveSwapAggregators(
+            Chain.MAINNET,
+            {
+                txTo: '0x000000000000000000000000000000000000dead',
+                tokenSenders: ['0x8f10b468b06c6fd214b65f87778827f7d113f996'],
+                txSwapCount: 2,
+            },
+            lookup,
+        );
+        expect(multiSwapUnknownTxTo).toEqual([]);
+
         // Untraced batch with unknown txTo and multiple sibling aggregators omits ambiguous senders
         const ambiguousNoTxTo = resolveSwapAggregators(
             Chain.MAINNET,

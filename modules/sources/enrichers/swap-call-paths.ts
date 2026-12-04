@@ -299,6 +299,31 @@ function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
     });
 }
 
+function readJsonAbortable<T>(response: Response, signal: AbortSignal): Promise<T> {
+    if (signal.aborted) {
+        void response.body?.cancel().catch(() => undefined);
+        return Promise.reject(new DOMException('The operation was aborted.', 'AbortError'));
+    }
+
+    return new Promise<T>((resolve, reject) => {
+        const onAbort = () => {
+            void response.body?.cancel().catch(() => undefined);
+            reject(new DOMException('The operation was aborted.', 'AbortError'));
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        response.json().then(
+            (value) => {
+                signal.removeEventListener('abort', onAbort);
+                resolve(value as T);
+            },
+            (err) => {
+                signal.removeEventListener('abort', onAbort);
+                reject(err);
+            },
+        );
+    });
+}
+
 function createRpcCallTracer(
     rpcUrl: string,
     timeoutMs: number,
@@ -317,9 +342,16 @@ function createRpcCallTracer(
             batchSignal?.addEventListener('abort', onBatchAbort, { once: true });
             const timeoutHandle = setTimeout(() => requestController.abort(), timeoutMs);
 
-            let response: Response;
+            let shouldRetryRateLimit = false;
+            let payload:
+                | {
+                      result?: CallTraceFrame | null;
+                      error?: { code?: number; message?: string };
+                  }
+                | undefined;
+
             try {
-                response = await fetchImpl(rpcUrl, {
+                const response = await fetchImpl(rpcUrl, {
                     method: 'POST',
                     headers: { 'content-type': 'application/json' },
                     body: JSON.stringify({
@@ -330,6 +362,28 @@ function createRpcCallTracer(
                     }),
                     signal: requestController.signal,
                 });
+
+                if (response.status === 403 || response.status === 405) {
+                    void response.body?.cancel().catch(() => undefined);
+                    throw new UnsupportedTraceMethodError(`HTTP ${response.status} ${response.statusText}`);
+                }
+
+                if (response.status === 429) {
+                    void response.body?.cancel().catch(() => undefined);
+                    if (attempt < maxRetries) {
+                        shouldRetryRateLimit = true;
+                    } else {
+                        throw new RateLimitTraceError(`HTTP 429 ${response.statusText}`);
+                    }
+                } else if (!response.ok) {
+                    void response.body?.cancel().catch(() => undefined);
+                    throw new Error(`HTTP ${response.status} ${response.statusText}`);
+                } else {
+                    payload = await readJsonAbortable<{
+                        result?: CallTraceFrame | null;
+                        error?: { code?: number; message?: string };
+                    }>(response, requestController.signal);
+                }
             } catch (err) {
                 if (batchSignal?.aborted) {
                     throw new BatchDeadlineAbortError();
@@ -340,28 +394,12 @@ function createRpcCallTracer(
                 batchSignal?.removeEventListener('abort', onBatchAbort);
             }
 
-            if (response.status === 403 || response.status === 405) {
-                throw new UnsupportedTraceMethodError(`HTTP ${response.status} ${response.statusText}`);
+            if (shouldRetryRateLimit) {
+                await sleepAbortable(retryDelayMs * 2 ** attempt, batchSignal);
+                continue;
             }
 
-            if (response.status === 429) {
-                if (attempt < maxRetries) {
-                    await sleepAbortable(retryDelayMs * 2 ** attempt, batchSignal);
-                    continue;
-                }
-                throw new RateLimitTraceError(`HTTP 429 ${response.statusText}`);
-            }
-
-            if (!response.ok) {
-                throw new Error(`HTTP ${response.status} ${response.statusText}`);
-            }
-
-            const payload = (await response.json()) as {
-                result?: CallTraceFrame | null;
-                error?: { code?: number; message?: string };
-            };
-
-            if (payload.error) {
+            if (payload?.error) {
                 const code = payload.error.code;
                 const message = payload.error.message ?? 'Unknown JSON-RPC error';
                 if (code === -32601 || UNSUPPORTED_TRACE_PATTERN.test(message)) {
@@ -377,7 +415,7 @@ function createRpcCallTracer(
                 throw new Error(`RPC ${code ?? 'error'}: ${message}`);
             }
 
-            return payload.result ?? null;
+            return payload?.result ?? null;
         }
 
         return null;

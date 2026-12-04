@@ -103,7 +103,6 @@ export async function backfillSwapAttribution(
     let tracingUnsupported = false;
 
     for (const txChunk of _.chunk(txGroups, txChunkSize)) {
-        const chunkSwaps = txChunk.flat();
         const callPathsById = new Map<string, string[]>();
 
         if (shouldTrace && !tracingUnsupported) {
@@ -146,18 +145,20 @@ export async function backfillSwapAttribution(
             }
         }
 
-        const chunkCandidates = chunkSwaps
-            .map((swap) => {
-                const callPath = callPathsById.get(swap.id);
-                const patch = {
-                    ...extractSwapAttribution(swap),
-                    ...(callPath && callPath.length > 0 ? { callPath } : {}),
-                };
-                return {
-                    id: swap.id,
-                    patch,
-                };
-            })
+        const chunkCandidates = txChunk
+            .flatMap((txSwaps) =>
+                txSwaps.map((swap) => {
+                    const callPath = callPathsById.get(swap.id);
+                    const patch = {
+                        ...extractSwapAttribution(swap, txSwaps.length),
+                        ...(callPath && callPath.length > 0 ? { callPath } : {}),
+                    };
+                    return {
+                        id: swap.id,
+                        patch,
+                    };
+                }),
+            )
             .filter((entry) => Object.keys(entry.patch).length > 0);
 
         candidateSwaps += chunkCandidates.length;

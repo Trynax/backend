@@ -92,6 +92,7 @@ describe('EventsQueryController', () => {
                 tokenOut: { address: '0xtokenb', amount: '10' },
                 tokenSenders: ['0x8f10b468b06c6fd214b65f87778827f7d113f996'],
                 txTo: '0x9008d19f58aabd9ed0d60971565aa8510560ab41',
+                txSwapCount: 2,
                 callPath: ['0x9008d19f58aabd9ed0d60971565aa8510560ab41', '0x8f10b468b06c6fd214b65f87778827f7d113f996'],
             },
         };
@@ -118,6 +119,7 @@ describe('EventsQueryController', () => {
             __typename: 'GqlPoolSwapEventV3',
             tokenSenders: ['0x8f10b468b06c6fd214b65f87778827f7d113f996'],
             txTo: '0x9008d19f58aabd9ed0d60971565aa8510560ab41',
+            txSwapCount: 2,
             callPath: ['0x9008d19f58aabd9ed0d60971565aa8510560ab41', '0x8f10b468b06c6fd214b65f87778827f7d113f996'],
         });
         expect(events[1]).toMatchObject({

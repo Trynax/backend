@@ -13,6 +13,7 @@ import { eventsRepository } from '../repositories/events';
 export type GqlPoolSwapEventV3WithAttribution = GqlPoolSwapEventV3 & {
     tokenSenders?: string[];
     txTo?: string | null;
+    txSwapCount?: number;
     callPath?: string[];
 };
 
@@ -56,6 +57,7 @@ const parseSwap = (event: SwapEvent): GqlPoolSwapEventV3WithAttribution => {
         aggregators: [],
         tokenSenders: event.payload.tokenSenders,
         txTo: event.payload.txTo,
+        txSwapCount: event.payload.txSwapCount,
         callPath: event.payload.callPath,
     };
 };

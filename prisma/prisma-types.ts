@@ -41,6 +41,7 @@ export type SwapEvent = PrismaPoolEvent & {
         };
         tokenSenders?: string[];
         txTo?: string | null;
+        txSwapCount?: number;
         callPath?: string[];
     };
 };
