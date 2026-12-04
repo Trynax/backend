@@ -1,4 +1,5 @@
 import { Chain } from '@prisma/client';
+import { isFrontierDirectRouter } from '../../../config';
 import { chainToChainId } from '../../../config/chain-id-to-chain';
 import { contentSources } from '../../../config/content-sources';
 import { logger } from '../../common/logger';
@@ -172,6 +173,10 @@ export function resolveSwapAggregators(
         }
 
         return resolved;
+    }
+
+    if (isFrontierDirectRouter(chain, attribution.txTo)) {
+        return [];
     }
 
     const txToMatch = attribution.txTo ? (lookup.get(makeKey(chainId, attribution.txTo)) ?? null) : null;

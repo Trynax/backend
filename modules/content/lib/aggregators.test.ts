@@ -212,6 +212,18 @@ describe('aggregators metadata resolver', () => {
             lookup,
         );
         expect(unknownCountWithoutTxTo).toEqual([]);
+
+        // Direct Frontier user router transactions always resolve to [] (consistent with trace skip)
+        const directFrontierRouter = resolveSwapAggregators(
+            Chain.MAINNET,
+            {
+                txSwapCount: 1,
+                txTo: '0xB3C45499aa0ad2fF5d586E7d473C75d5781c557B',
+                tokenSenders: ['0x8f10b468b06c6fd214b65f87778827f7d113f996'],
+            },
+            lookup,
+        );
+        expect(directFrontierRouter).toEqual([]);
     });
 
     it('checks whether swap attribution inputs are present', () => {
