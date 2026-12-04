@@ -82,7 +82,7 @@ describe('backfillSwapAttribution', () => {
         expect(serialized).toContain('0x8f10b468b06c6fd214b65f87778827f7d113f996');
         expect(serialized).toContain('0xb3c45499aa0ad2ff5d586e7d473c75d5781c557b');
         expect(JSON.parse(sqlArg.values[1] as string)).toMatchObject({ txSwapCount: 2 });
-        expect(JSON.parse(sqlArg.values[5] as string)).not.toHaveProperty('txSwapCount');
+        expect(JSON.parse(sqlArg.values[5] as string)).toMatchObject({ txSwapCount: 1 });
     });
 
     it('skips already-traced swaps, checkpoints DB writes per tx chunk, and reports failed traces', async () => {

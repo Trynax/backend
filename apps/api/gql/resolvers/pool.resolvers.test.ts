@@ -11,7 +11,7 @@ import { resolvers } from '../resolvers';
 
 function makeSwapEvent(
     id: string,
-    attribution: { tokenSenders?: string[]; txTo?: string | null; callPath?: string[] } = {},
+    attribution: { tokenSenders?: string[]; txTo?: string | null; txSwapCount?: number; callPath?: string[] } = {},
 ): SwapEvent {
     return {
         id,
@@ -31,6 +31,7 @@ function makeSwapEvent(
             tokenOut: { address: '0xtokenb', amount: '10' },
             ...(attribution.tokenSenders !== undefined ? { tokenSenders: attribution.tokenSenders } : {}),
             ...(attribution.txTo !== undefined ? { txTo: attribution.txTo } : {}),
+            ...(attribution.txSwapCount !== undefined ? { txSwapCount: attribution.txSwapCount } : {}),
             ...(attribution.callPath !== undefined ? { callPath: attribution.callPath } : {}),
         },
     };
@@ -134,9 +135,11 @@ describe('poolResolvers GqlPoolSwapEventV3 aggregator attribution', () => {
         const fallbackSwap = makeSwapEvent('0xswap_fallback', {
             txTo: '0x9008d19f58aabd9ed0d60971565aa8510560ab41',
             tokenSenders: ['0x8f10b468b06c6fd214b65f87778827f7d113f996'],
+            txSwapCount: 1,
         });
         const unmatchedSwap = makeSwapEvent('0xswap_unmatched', {
             tokenSenders: ['0x9999999999999999999999999999999999999999'],
+            txSwapCount: 1,
         });
         vi.spyOn(eventsRepository, 'getEvents').mockResolvedValue([callPathSwap, fallbackSwap, unmatchedSwap]);
 

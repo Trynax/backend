@@ -126,7 +126,7 @@ export function hasSwapAttribution(attribution: SwapAttributionInput): boolean {
     return (
         (attribution.callPath?.length ?? 0) > 0 ||
         Boolean(attribution.txTo) ||
-        (attribution.tokenSenders?.length ?? 0) > 0
+        (attribution.txSwapCount === 1 && (attribution.tokenSenders?.length ?? 0) > 0)
     );
 }
 
@@ -138,12 +138,11 @@ export function hasSwapAttribution(attribution: SwapAttributionInput): boolean {
  * call stack are matched (preventing sibling-branch contamination in batch settlements such as CoW).
  *
  * When `callPath` is absent:
- * - Multi-swap transactions (`txSwapCount > 1`) cannot safely attribute receipt-wide `tokenSenders`
- *   to an individual Vault swap, so only the transaction recipient (`txTo`) match is returned.
- * - Legacy rows lacking `txSwapCount` fall back to `txTo` only if multiple distinct `tokenSenders`
- *   exist alongside a matched `txTo` (e.g. `[CoW, KyberSwap]` or `[KyberSwap, privateSolver]`), or
- *   if `tokenSenders` matches two or more distinct aggregators.
- * - Single-swap untraced transactions return `[txTo, senderMatch]` deduplicated by aggregator `id`.
+ * - Receipt-wide `tokenSenders` is only consulted when `txSwapCount === 1` (known single-swap
+ *   transaction), returning `[txTo, senderMatch]` deduplicated by aggregator `id`.
+ * - When `txSwapCount !== 1` (known multi-swap transaction or legacy row with unknown count),
+ *   only the recognized transaction recipient (`txTo`) match is returned so sibling branches
+ *   cannot leak across swaps.
  */
 export function resolveSwapAggregators(
     chain: Chain,
@@ -177,21 +176,15 @@ export function resolveSwapAggregators(
 
     const txToMatch = attribution.txTo ? (lookup.get(makeKey(chainId, attribution.txTo)) ?? null) : null;
 
-    if ((attribution.txSwapCount ?? 1) > 1) {
+    if (attribution.txSwapCount !== 1) {
         return txToMatch ? [txToMatch] : [];
-    }
-
-    const uniqueSenders = new Set(
-        (attribution.tokenSenders ?? []).map((sender) => sender.toLowerCase()).filter(Boolean),
-    );
-    if (attribution.txSwapCount === undefined && txToMatch && uniqueSenders.size > 1) {
-        return [txToMatch];
     }
 
     const distinctSenderMatches: ResolvedAggregator[] = [];
     const seenSenderIds = new Set<string>(txToMatch ? [txToMatch.id] : []);
 
-    for (const sender of uniqueSenders) {
+    for (const sender of attribution.tokenSenders ?? []) {
+        if (!sender) continue;
         const match = lookup.get(makeKey(chainId, sender));
         if (match && !seenSenderIds.has(match.id)) {
             seenSenderIds.add(match.id);

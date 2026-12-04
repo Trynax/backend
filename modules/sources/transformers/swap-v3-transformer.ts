@@ -14,11 +14,12 @@ export function extractSwapAttribution(
 } {
     const tokenSenders = (swap.tokenSenders ?? []).map((address) => address.toLowerCase()).filter(Boolean);
     const txTo = swap.txTo ? swap.txTo.toLowerCase() : null;
+    const hasAttribution = tokenSenders.length > 0 || txTo !== null;
 
     return {
         ...(tokenSenders.length > 0 ? { tokenSenders } : {}),
         ...(txTo ? { txTo } : {}),
-        ...(txSwapCount && txSwapCount > 1 ? { txSwapCount } : {}),
+        ...(hasAttribution && txSwapCount && txSwapCount >= 1 ? { txSwapCount } : {}),
     };
 }
 

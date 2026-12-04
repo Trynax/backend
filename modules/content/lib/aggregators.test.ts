@@ -56,12 +56,13 @@ describe('aggregators metadata resolver', () => {
         vi.restoreAllMocks();
     });
 
-    it('matches chain-scoped addresses case-insensitively', () => {
+    it('matches chain-scoped addresses case-insensitively on known single-swap transactions', () => {
         const lookup = buildAggregatorLookup(SAMPLE_ENTRIES);
 
         const match = resolveSwapAggregators(
             Chain.MAINNET,
             {
+                txSwapCount: 1,
                 tokenSenders: [
                     '0x0000000000000000000000000000000000000000',
                     '0x8F10B468B06C6FD214B65F87778827F7D113F996',
@@ -81,14 +82,14 @@ describe('aggregators metadata resolver', () => {
         expect(
             resolveSwapAggregators(
                 Chain.BASE,
-                { tokenSenders: ['0x8f10b468b06c6fd214b65f87778827f7d113f996'] },
+                { txSwapCount: 1, tokenSenders: ['0x8f10b468b06c6fd214b65f87778827f7d113f996'] },
                 lookup,
             ),
         ).toEqual([]);
         expect(
             resolveSwapAggregators(
                 Chain.MONAD,
-                { tokenSenders: ['0x8f10b468b06c6fd214b65f87778827f7d113f996'] },
+                { txSwapCount: 1, tokenSenders: ['0x8f10b468b06c6fd214b65f87778827f7d113f996'] },
                 lookup,
             ).map((entry) => entry.id),
         ).toEqual(['aggregator_kyberswap']);
@@ -119,13 +120,14 @@ describe('aggregators metadata resolver', () => {
         ]);
     });
 
-    it('falls back safely when callPath is absent without merging ambiguous multi-branch tokenSenders', () => {
+    it('uses tokenSenders fallback only when txSwapCount === 1 and returns only txTo when multi-swap or unknown', () => {
         const lookup = buildAggregatorLookup(SAMPLE_ENTRIES);
 
-        // Unambiguous 2-hop fallback (txTo + single distinct sender match)
+        // Single-swap untraced 2-hop fallback (txTo + single distinct aggregator match)
         const metaResolved = resolveSwapAggregators(
             Chain.MAINNET,
             {
+                txSwapCount: 1,
                 txTo: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
                 tokenSenders: ['0x111116056ad60f0f4fb52d60852f9acd2fafca11'],
             },
@@ -133,77 +135,11 @@ describe('aggregators metadata resolver', () => {
         );
         expect(metaResolved.map((entry) => entry.id)).toEqual(['aggregator_lifi', 'aggregator_1inch']);
 
-        // Direct swap with router in txTo and executor in tokenSenders deduplicates cleanly
-        const directResolved = resolveSwapAggregators(
+        // Single-swap untraced CoW swap with KyberSwap + unregistered address in tokenSenders
+        const singleSwapExtraUnregistered = resolveSwapAggregators(
             Chain.MAINNET,
             {
-                txTo: '0x111111125421ca6dc452d289314280a0f8842a65',
-                tokenSenders: ['0x111116056ad60f0f4fb52d60852f9acd2fafca11'],
-            },
-            lookup,
-        );
-        expect(directResolved.map((entry) => entry.id)).toEqual(['aggregator_1inch']);
-
-        // Untraced CoW batch with two sibling aggregators in receipt-wide tokenSenders:
-        // returns only CoW Swap rather than fabricating CoW -> KyberSwap -> 1inch
-        const ambiguousBatch = resolveSwapAggregators(
-            Chain.MAINNET,
-            {
-                txTo: '0x9008d19f58aabd9ed0d60971565aa8510560ab41',
-                tokenSenders: [
-                    '0x8f10b468b06c6fd214b65f87778827f7d113f996',
-                    '0x111116056ad60f0f4fb52d60852f9acd2fafca11',
-                ],
-            },
-            lookup,
-        );
-        expect(ambiguousBatch.map((entry) => entry.id)).toEqual(['aggregator_cowswap']);
-
-        // Untraced multi-swap transaction (e.g. CoW + KyberSwap branch alongside CoW direct or
-        // unregistered private solver branch): returns only txTo match even if only 1 sender matches
-        const multiSwapCoWDirectAndKyber = resolveSwapAggregators(
-            Chain.MAINNET,
-            {
-                txTo: '0x9008d19f58aabd9ed0d60971565aa8510560ab41',
-                tokenSenders: [
-                    '0x9008d19f58aabd9ed0d60971565aa8510560ab41',
-                    '0x8f10b468b06c6fd214b65f87778827f7d113f996',
-                ],
-                txSwapCount: 2,
-            },
-            lookup,
-        );
-        expect(multiSwapCoWDirectAndKyber.map((entry) => entry.id)).toEqual(['aggregator_cowswap']);
-
-        const multiSwapSingleSender = resolveSwapAggregators(
-            Chain.MAINNET,
-            {
-                txTo: '0x9008d19f58aabd9ed0d60971565aa8510560ab41',
-                tokenSenders: ['0x8f10b468b06c6fd214b65f87778827f7d113f996'],
-                txSwapCount: 2,
-            },
-            lookup,
-        );
-        expect(multiSwapSingleSender.map((entry) => entry.id)).toEqual(['aggregator_cowswap']);
-
-        // Legacy row without txSwapCount where CoW funds one leg and KyberSwap funds another
-        const legacyCoWDirectAndKyber = resolveSwapAggregators(
-            Chain.MAINNET,
-            {
-                txTo: '0x9008d19f58aabd9ed0d60971565aa8510560ab41',
-                tokenSenders: [
-                    '0x9008d19f58aabd9ed0d60971565aa8510560ab41',
-                    '0x8f10b468b06c6fd214b65f87778827f7d113f996',
-                ],
-            },
-            lookup,
-        );
-        expect(legacyCoWDirectAndKyber.map((entry) => entry.id)).toEqual(['aggregator_cowswap']);
-
-        // Legacy row without txSwapCount where KyberSwap and an unregistered private solver both transfer
-        const legacyKyberAndPrivateSolver = resolveSwapAggregators(
-            Chain.MAINNET,
-            {
+                txSwapCount: 1,
                 txTo: '0x9008d19f58aabd9ed0d60971565aa8510560ab41',
                 tokenSenders: [
                     '0x8f10b468b06c6fd214b65f87778827f7d113f996',
@@ -212,25 +148,29 @@ describe('aggregators metadata resolver', () => {
             },
             lookup,
         );
-        expect(legacyKyberAndPrivateSolver.map((entry) => entry.id)).toEqual(['aggregator_cowswap']);
+        expect(singleSwapExtraUnregistered.map((entry) => entry.id)).toEqual([
+            'aggregator_cowswap',
+            'aggregator_kyberswap',
+        ]);
 
-        // Untraced multi-swap transaction with unknown txTo returns empty rather than leaking sibling
-        const multiSwapUnknownTxTo = resolveSwapAggregators(
+        // Direct single-swap with router in txTo and executor in tokenSenders deduplicates cleanly
+        const directResolved = resolveSwapAggregators(
             Chain.MAINNET,
             {
-                txTo: '0x000000000000000000000000000000000000dead',
-                tokenSenders: ['0x8f10b468b06c6fd214b65f87778827f7d113f996'],
-                txSwapCount: 2,
+                txSwapCount: 1,
+                txTo: '0x111111125421ca6dc452d289314280a0f8842a65',
+                tokenSenders: ['0x111116056ad60f0f4fb52d60852f9acd2fafca11'],
             },
             lookup,
         );
-        expect(multiSwapUnknownTxTo).toEqual([]);
+        expect(directResolved.map((entry) => entry.id)).toEqual(['aggregator_1inch']);
 
-        // Untraced batch with unknown txTo and multiple sibling aggregators omits ambiguous senders
-        const ambiguousNoTxTo = resolveSwapAggregators(
+        // Even on a single swap, 2+ distinct recognized sender aggregators stay ambiguous -> txTo only
+        const ambiguousSingleSwap = resolveSwapAggregators(
             Chain.MAINNET,
             {
-                txTo: '0x000000000000000000000000000000000000dead',
+                txSwapCount: 1,
+                txTo: '0x9008d19f58aabd9ed0d60971565aa8510560ab41',
                 tokenSenders: [
                     '0x8f10b468b06c6fd214b65f87778827f7d113f996',
                     '0x111116056ad60f0f4fb52d60852f9acd2fafca11',
@@ -238,14 +178,49 @@ describe('aggregators metadata resolver', () => {
             },
             lookup,
         );
-        expect(ambiguousNoTxTo).toEqual([]);
+        expect(ambiguousSingleSwap.map((entry) => entry.id)).toEqual(['aggregator_cowswap']);
+
+        // Multi-swap untraced transaction returns only txTo match
+        const multiSwapCoW = resolveSwapAggregators(
+            Chain.MAINNET,
+            {
+                txSwapCount: 2,
+                txTo: '0x9008d19f58aabd9ed0d60971565aa8510560ab41',
+                tokenSenders: ['0x8f10b468b06c6fd214b65f87778827f7d113f996'],
+            },
+            lookup,
+        );
+        expect(multiSwapCoW.map((entry) => entry.id)).toEqual(['aggregator_cowswap']);
+
+        // Unknown txSwapCount (legacy un-backfilled row) returns only txTo match so older
+        // multi-swap rows cannot leak receipt-wide inner routers across branches
+        const unknownCountWithTxTo = resolveSwapAggregators(
+            Chain.MAINNET,
+            {
+                txTo: '0x9008d19f58aabd9ed0d60971565aa8510560ab41',
+                tokenSenders: ['0x8f10b468b06c6fd214b65f87778827f7d113f996'],
+            },
+            lookup,
+        );
+        expect(unknownCountWithTxTo.map((entry) => entry.id)).toEqual(['aggregator_cowswap']);
+
+        const unknownCountWithoutTxTo = resolveSwapAggregators(
+            Chain.MAINNET,
+            {
+                tokenSenders: ['0x8f10b468b06c6fd214b65f87778827f7d113f996'],
+            },
+            lookup,
+        );
+        expect(unknownCountWithoutTxTo).toEqual([]);
     });
 
     it('checks whether swap attribution inputs are present', () => {
         expect(hasSwapAttribution({})).toBe(false);
         expect(hasSwapAttribution({ callPath: [], txTo: null, tokenSenders: [] })).toBe(false);
+        expect(hasSwapAttribution({ tokenSenders: ['0x1234'] })).toBe(false);
+        expect(hasSwapAttribution({ tokenSenders: ['0x1234'], txSwapCount: 2 })).toBe(false);
+        expect(hasSwapAttribution({ tokenSenders: ['0x1234'], txSwapCount: 1 })).toBe(true);
         expect(hasSwapAttribution({ txTo: '0x1234' })).toBe(true);
-        expect(hasSwapAttribution({ tokenSenders: ['0x1234'] })).toBe(true);
         expect(hasSwapAttribution({ callPath: ['0x1234'] })).toBe(true);
     });
 
