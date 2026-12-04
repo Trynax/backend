@@ -125,6 +125,7 @@ export async function backfillSwapAttribution(
                         poolId: swap.pool,
                         tokenIn: swap.tokenIn,
                         tokenOut: swap.tokenOut,
+                        txTo: swap.txTo,
                     })),
                     chain,
                     {

@@ -650,4 +650,59 @@ describe('swap-call-paths enricher', () => {
         expect(reqTimedOut.failedTxs).toBe(1);
         expect(reqTimedOut.callPathsById.size).toBe(0);
     });
+
+    it('skips tracing transactions sent directly to Frontier user routers', async () => {
+        const traceTransaction = vi.fn().mockResolvedValue({
+            type: 'CALL',
+            to: ONEINCH_ROUTER,
+            calls: [
+                {
+                    type: 'CALL',
+                    to: VAULT,
+                    logs: [makeSwapLog(POOL_A, TOKEN_A, TOKEN_B, { position: '0x0', index: '0x1' })],
+                },
+            ],
+        } satisfies CallTraceFrame);
+
+        const result = await fetchSwapCallPaths(
+            [
+                {
+                    id: 'swap-router',
+                    tx: '0xtx_router',
+                    logIndex: 1,
+                    poolId: POOL_A,
+                    tokenIn: TOKEN_A,
+                    tokenOut: TOKEN_B,
+                    txTo: '0xB3C45499aa0ad2fF5d586E7d473C75d5781c557B', // Frontier Router
+                },
+                {
+                    id: 'swap-batch-router',
+                    tx: '0xtx_batch',
+                    logIndex: 2,
+                    poolId: POOL_A,
+                    tokenIn: TOKEN_A,
+                    tokenOut: TOKEN_B,
+                    txTo: '0x7D08bc34e444848983227E266F61146A7e935A94', // Frontier BatchRouter
+                },
+                {
+                    id: 'swap-1inch',
+                    tx: '0xtx_1inch',
+                    logIndex: 3,
+                    poolId: POOL_A,
+                    tokenIn: TOKEN_A,
+                    tokenOut: TOKEN_B,
+                    txTo: ONEINCH_ROUTER,
+                },
+            ],
+            Chain.MAINNET,
+            { traceTransaction },
+        );
+
+        expect(traceTransaction).toHaveBeenCalledTimes(1);
+        expect(traceTransaction).toHaveBeenCalledWith('0xtx_1inch', undefined);
+        expect(result.tracedTxs).toBe(1);
+        expect(result.callPathsById.has('swap-router')).toBe(false);
+        expect(result.callPathsById.has('swap-batch-router')).toBe(false);
+        expect(result.callPathsById.get('swap-1inch')).toEqual([ONEINCH_ROUTER.toLowerCase()]);
+    });
 });

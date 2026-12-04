@@ -14,6 +14,21 @@ const DEFAULT_RETRY_DELAY_MS = 500;
 const UNSUPPORTED_RPC_COOLDOWN_MS = 60 * 60 * 1000;
 
 const RATE_LIMIT_PATTERN = /rate limit|too many requests|429|quota|capacity|cu limit|compute units/i;
+/** Direct user-facing Frontier routers (intentionally excludes AggregatorRouter / AggregatorBatchRouter). */
+const FRONTIER_DIRECT_ROUTER_KEYS = ['Router', 'BatchRouter', 'BufferRouter', 'CompositeLiquidityRouter'] as const;
+
+export function getFrontierDirectRouters(chain: Chain): Set<string> {
+    const contracts = config[chain]?.contracts;
+    const routers = new Set<string>();
+    if (!contracts) return routers;
+    for (const key of FRONTIER_DIRECT_ROUTER_KEYS) {
+        const address = contracts[key];
+        if (address) {
+            routers.add(address.toLowerCase());
+        }
+    }
+    return routers;
+}
 
 export interface CallTraceLog {
     address?: string;
@@ -49,6 +64,7 @@ export interface SwapCallPathTarget {
     poolId: string;
     tokenIn: string;
     tokenOut: string;
+    txTo?: string | null;
 }
 
 export type TraceTransactionFn = (txHash: string, signal?: AbortSignal) => Promise<CallTraceFrame | null>;
@@ -462,11 +478,15 @@ export async function fetchSwapCallPaths(
         );
     }
 
+    const directRouters = getFrontierDirectRouters(chain);
     const swapsByTx = _.groupBy(
         swaps.filter((swap) => Boolean(swap.tx)),
         (swap) => swap.tx.toLowerCase(),
     );
-    const txEntries = Object.entries(swapsByTx);
+    const txEntries = Object.entries(swapsByTx).filter(([, txSwaps]) => {
+        const txTo = txSwaps.find((swap) => Boolean(swap.txTo))?.txTo?.toLowerCase();
+        return !(txTo && directRouters.has(txTo));
+    });
     if (txEntries.length === 0) {
         return { callPathsById, tracedTxs: 0, failedTxs: 0 };
     }
@@ -588,6 +608,7 @@ export async function enrichSwapsWithCallPaths(
         poolId: swap.poolId,
         tokenIn: swap.payload.tokenIn.address,
         tokenOut: swap.payload.tokenOut.address,
+        txTo: swap.payload.txTo,
     }));
 
     const { callPathsById } = await fetchSwapCallPaths(targets, chain, options);
