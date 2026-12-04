@@ -92,7 +92,9 @@ export async function backfillSwapAttribution(
         }
     }
 
-    const txGroups = Object.values(_.groupBy(swaps, (swap) => swap.transactionHash.toLowerCase()));
+    const txGroups = Object.values(
+        _.groupBy(swaps, (swap) => swap.transactionHash?.toLowerCase() || `__no_tx_${swap.id}`),
+    );
     const txChunkSize = Math.max(1, options.txChunkSize ?? DEFAULT_TRACE_TX_CHUNK_SIZE);
 
     let skippedAlreadyTraced = 0;
@@ -114,7 +116,8 @@ export async function backfillSwapAttribution(
                     }
                     return !allTraced;
                 })
-                .flat();
+                .flat()
+                .filter((swap) => Boolean(swap.transactionHash));
 
             if (swapsToTrace.length > 0) {
                 const traceResult = await fetchSwapCallPaths(
@@ -151,7 +154,7 @@ export async function backfillSwapAttribution(
                 txSwaps.map((swap) => {
                     const callPath = callPathsById.get(swap.id);
                     const patch = {
-                        ...extractSwapAttribution(swap, txSwaps.length),
+                        ...extractSwapAttribution(swap, swap.transactionHash ? txSwaps.length : undefined),
                         ...(callPath && callPath.length > 0 ? { callPath } : {}),
                     };
                     return {

@@ -190,4 +190,38 @@ describe('backfillSwapAttribution', () => {
         });
         expect(executeSpy).not.toHaveBeenCalled();
     });
+
+    it('handles partial swap records missing transactionHash without throwing or tracing', async () => {
+        vi.spyOn(prisma, '$queryRaw').mockResolvedValue([]);
+        const executeSpy = vi.spyOn(prisma, '$executeRaw').mockResolvedValue(1);
+        const traceTransaction = vi.fn();
+        const client = {
+            getAllSwaps: vi.fn().mockResolvedValue([
+                {
+                    id: 'swap-attr-1',
+                    tokenSenders: ['0x0000000000000000000000000000000000000999'],
+                    txTo: '0x0000000000000000000000000000000000000999',
+                } as unknown as SwapFragment,
+            ]),
+        };
+
+        const result = await backfillSwapAttribution(client, Chain.SEPOLIA, { traceTransaction });
+
+        expect(result).toEqual({
+            chain: Chain.SEPOLIA,
+            scannedSubgraphSwaps: 1,
+            skippedAlreadyTraced: 0,
+            tracedCallPaths: 0,
+            failedTraces: 0,
+            candidateSwaps: 1,
+            updatedRows: 1,
+        });
+        expect(traceTransaction).not.toHaveBeenCalled();
+        expect(executeSpy).toHaveBeenCalledTimes(1);
+        const sqlArg = executeSpy.mock.calls[0][0] as { values: unknown[] };
+        expect(JSON.parse(sqlArg.values[1] as string)).toEqual({
+            tokenSenders: ['0x0000000000000000000000000000000000000999'],
+            txTo: '0x0000000000000000000000000000000000000999',
+        });
+    });
 });

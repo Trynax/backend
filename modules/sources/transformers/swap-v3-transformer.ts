@@ -31,7 +31,10 @@ export function extractSwapAttribution(
  * @returns
  */
 export function swapV3Transformer(swaps: SwapFragment[], chain: Chain): SwapEvent[] {
-    const txSwapCounts = _.countBy(swaps, (swap) => swap.transactionHash.toLowerCase());
+    const txSwapCounts = _.countBy(
+        swaps.filter((swap) => Boolean(swap.transactionHash)),
+        (swap) => swap.transactionHash.toLowerCase(),
+    );
 
     return swaps.map((swap) => ({
         id: swap.id, // tx + logIndex
@@ -68,7 +71,10 @@ export function swapV3Transformer(swaps: SwapFragment[], chain: Chain): SwapEven
                 address: swap.tokenOut,
                 amount: swap.tokenAmountOut,
             },
-            ...extractSwapAttribution(swap, txSwapCounts[swap.transactionHash.toLowerCase()]),
+            ...extractSwapAttribution(
+                swap,
+                swap.transactionHash ? txSwapCounts[swap.transactionHash.toLowerCase()] : undefined,
+            ),
         },
     }));
 }
