@@ -6,7 +6,6 @@ import {
     getAggregatorLookup,
     hasSwapAttribution,
     resetAggregatorCacheForTests,
-    resolveSwapAggregator,
     resolveSwapAggregators,
 } from './aggregators';
 
@@ -57,29 +56,42 @@ describe('aggregators metadata resolver', () => {
         vi.restoreAllMocks();
     });
 
-    it('matches chain-scoped addresses case-insensitively and picks first match in order', () => {
+    it('matches chain-scoped addresses case-insensitively', () => {
         const lookup = buildAggregatorLookup(SAMPLE_ENTRIES);
 
-        const match = resolveSwapAggregator(
+        const match = resolveSwapAggregators(
             Chain.MAINNET,
-            [
-                '0x0000000000000000000000000000000000000000',
-                '0x8F10B468B06C6FD214B65F87778827F7D113F996',
-                '0x111116056ad60f0f4fb52d60852f9acd2fafca11',
-            ],
+            {
+                tokenSenders: [
+                    '0x0000000000000000000000000000000000000000',
+                    '0x8F10B468B06C6FD214B65F87778827F7D113F996',
+                ],
+            },
             lookup,
         );
-        expect(match).toEqual({
-            id: 'aggregator_kyberswap',
-            name: 'KyberSwap',
-            logoUrl: 'https://raw.githubusercontent.com/frontier-fi/metadata/main/aggregators/images/kyberswap.png',
-            url: null,
-        });
+        expect(match).toEqual([
+            {
+                id: 'aggregator_kyberswap',
+                name: 'KyberSwap',
+                logoUrl: 'https://raw.githubusercontent.com/frontier-fi/metadata/main/aggregators/images/kyberswap.png',
+                url: null,
+            },
+        ]);
 
-        expect(resolveSwapAggregator(Chain.BASE, ['0x8f10b468b06c6fd214b65f87778827f7d113f996'], lookup)).toBeNull();
-        expect(resolveSwapAggregator(Chain.MONAD, ['0x8f10b468b06c6fd214b65f87778827f7d113f996'], lookup)?.id).toBe(
-            'aggregator_kyberswap',
-        );
+        expect(
+            resolveSwapAggregators(
+                Chain.BASE,
+                { tokenSenders: ['0x8f10b468b06c6fd214b65f87778827f7d113f996'] },
+                lookup,
+            ),
+        ).toEqual([]);
+        expect(
+            resolveSwapAggregators(
+                Chain.MONAD,
+                { tokenSenders: ['0x8f10b468b06c6fd214b65f87778827f7d113f996'] },
+                lookup,
+            ).map((entry) => entry.id),
+        ).toEqual(['aggregator_kyberswap']);
     });
 
     it('resolves ordered outer -> inner aggregators from callPath and deduplicates by id', () => {
@@ -94,7 +106,7 @@ describe('aggregators metadata resolver', () => {
                     '0x111111125421ca6dc452d289314280a0f8842a65', // 1inch Router
                     '0x111116056ad60f0f4fb52d60852f9acd2fafca11', // 1inch Executor (same id -> deduped)
                 ],
-                // Sibling branch tokenSenders should be ignored when callPath is present
+                // Sibling branch tokenSenders must be ignored when callPath is present
                 tokenSenders: ['0x8f10b468b06c6fd214b65f87778827f7d113f996'],
             },
             lookup,
@@ -107,9 +119,10 @@ describe('aggregators metadata resolver', () => {
         ]);
     });
 
-    it('falls back to [txTo, ...tokenSenders] when callPath is absent', () => {
+    it('falls back safely when callPath is absent without merging ambiguous multi-branch tokenSenders', () => {
         const lookup = buildAggregatorLookup(SAMPLE_ENTRIES);
 
+        // Unambiguous 2-hop fallback (txTo + single distinct sender match)
         const metaResolved = resolveSwapAggregators(
             Chain.MAINNET,
             {
@@ -120,7 +133,7 @@ describe('aggregators metadata resolver', () => {
         );
         expect(metaResolved.map((entry) => entry.id)).toEqual(['aggregator_lifi', 'aggregator_1inch']);
 
-        // Direct swap with both router in txTo and executor in tokenSenders deduplicates cleanly
+        // Direct swap with router in txTo and executor in tokenSenders deduplicates cleanly
         const directResolved = resolveSwapAggregators(
             Chain.MAINNET,
             {
@@ -130,6 +143,35 @@ describe('aggregators metadata resolver', () => {
             lookup,
         );
         expect(directResolved.map((entry) => entry.id)).toEqual(['aggregator_1inch']);
+
+        // Untraced CoW batch with two sibling aggregators in receipt-wide tokenSenders:
+        // returns only CoW Swap rather than fabricating CoW -> KyberSwap -> 1inch
+        const ambiguousBatch = resolveSwapAggregators(
+            Chain.MAINNET,
+            {
+                txTo: '0x9008d19f58aabd9ed0d60971565aa8510560ab41',
+                tokenSenders: [
+                    '0x8f10b468b06c6fd214b65f87778827f7d113f996',
+                    '0x111116056ad60f0f4fb52d60852f9acd2fafca11',
+                ],
+            },
+            lookup,
+        );
+        expect(ambiguousBatch.map((entry) => entry.id)).toEqual(['aggregator_cowswap']);
+
+        // Untraced batch with unknown txTo and multiple sibling aggregators omits ambiguous senders
+        const ambiguousNoTxTo = resolveSwapAggregators(
+            Chain.MAINNET,
+            {
+                txTo: '0x000000000000000000000000000000000000dead',
+                tokenSenders: [
+                    '0x8f10b468b06c6fd214b65f87778827f7d113f996',
+                    '0x111116056ad60f0f4fb52d60852f9acd2fafca11',
+                ],
+            },
+            lookup,
+        );
+        expect(ambiguousNoTxTo).toEqual([]);
     });
 
     it('checks whether swap attribution inputs are present', () => {

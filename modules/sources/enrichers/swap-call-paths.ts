@@ -1,14 +1,28 @@
 import { Chain } from '@prisma/client';
+import _ from 'lodash';
 import config from '../../../config';
 import { SwapEvent } from '../../../prisma/prisma-types';
 import { logger } from '../../common/logger';
 
-/** Selector for `Vault.swap(VaultSwapParams)`. */
-export const VAULT_SWAP_SELECTOR = '0x2bfb780c';
+/** Topic0 for `Vault.Swap(address indexed pool, address indexed tokenIn, address indexed tokenOut, ...)`. */
+export const VAULT_SWAP_EVENT_TOPIC = '0x0874b2d545cb271cdbda4e093020c452328b24af12382ed62c4d00f5c26709db';
 
 const DEFAULT_TRACE_CONCURRENCY = 5;
 const DEFAULT_TRACE_TIMEOUT_MS = 10_000;
+const DEFAULT_MAX_RETRIES = 2;
+const DEFAULT_RETRY_DELAY_MS = 500;
+const UNSUPPORTED_RPC_COOLDOWN_MS = 60 * 60 * 1000;
+
 const UNSUPPORTED_TRACE_PATTERN = /method not found|not supported|not enabled|not allowed|forbidden|disabled/i;
+const RATE_LIMIT_PATTERN = /rate limit|too many requests|429|quota|capacity|cu limit|compute units/i;
+
+export interface CallTraceLog {
+    address?: string;
+    topics?: string[];
+    data?: string;
+    position?: string;
+    index?: string;
+}
 
 export interface CallTraceFrame {
     type?: string;
@@ -17,14 +31,16 @@ export interface CallTraceFrame {
     input?: string;
     error?: string;
     revertReason?: string;
+    logs?: CallTraceLog[];
     calls?: CallTraceFrame[];
 }
 
 export interface TracedVaultSwap {
     callPath: string[];
-    pool?: string;
-    tokenIn?: string;
-    tokenOut?: string;
+    pool: string;
+    tokenIn: string;
+    tokenOut: string;
+    traceLogIndex?: number;
 }
 
 export interface SwapCallPathTarget {
@@ -36,7 +52,7 @@ export interface SwapCallPathTarget {
     tokenOut: string;
 }
 
-export type TraceTransactionFn = (txHash: string) => Promise<CallTraceFrame | null>;
+export type TraceTransactionFn = (txHash: string, signal?: AbortSignal) => Promise<CallTraceFrame | null>;
 
 export interface SwapCallPathsOptions {
     traceTransaction?: TraceTransactionFn;
@@ -44,7 +60,26 @@ export interface SwapCallPathsOptions {
     vaultAddress?: string;
     concurrency?: number;
     timeoutMs?: number;
+    /** Optional hard deadline for the entire batch. Remaining txs are skipped when reached. */
+    maxDurationMs?: number;
+    maxRetries?: number;
+    retryDelayMs?: number;
+    /** Abort the remaining batch if rate-limit retries are exhausted (useful on live ingest). */
+    abortOnRateLimit?: boolean;
     fetchImpl?: typeof fetch;
+}
+
+export interface SwapCallPathsResult {
+    callPathsById: Map<string, string[]>;
+    tracedTxs: number;
+    failedTxs: number;
+    abortedReason?: 'unsupported' | 'deadline' | 'rate_limited';
+}
+
+const unsupportedUntilByChain = new Map<Chain, number>();
+
+export function resetSwapCallPathsCacheForTests(): void {
+    unsupportedUntilByChain.clear();
 }
 
 class UnsupportedTraceMethodError extends Error {
@@ -52,6 +87,33 @@ class UnsupportedTraceMethodError extends Error {
         super(message);
         this.name = 'UnsupportedTraceMethodError';
     }
+}
+
+class RateLimitTraceError extends Error {
+    constructor(message: string) {
+        super(message);
+        this.name = 'RateLimitTraceError';
+    }
+}
+
+class BatchDeadlineAbortError extends Error {
+    constructor() {
+        super('Swap callPath batch deadline exceeded');
+        this.name = 'BatchDeadlineAbortError';
+    }
+}
+
+function parseHexInt(value: string | undefined): number | undefined {
+    if (!value) return undefined;
+    const parsed = Number.parseInt(value, value.startsWith('0x') || value.startsWith('0X') ? 16 : 10);
+    return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : undefined;
+}
+
+function decodeTopicAddress(topic: string | undefined): string | null {
+    if (!topic || !/^0x[0-9a-fA-F]{64}$/.test(topic)) {
+        return null;
+    }
+    return `0x${topic.slice(-40).toLowerCase()}`;
 }
 
 function compactCallPath(stack: string[], vaultAddress: string): string[] {
@@ -71,52 +133,15 @@ function compactCallPath(stack: string[], vaultAddress: string): string[] {
 }
 
 /**
- * Decodes `(pool, tokenIn, tokenOut)` from `Vault.swap(VaultSwapParams)` calldata.
- * `VaultSwapParams` is ABI-encoded as a dynamic tuple starting at the offset in word 0,
- * followed by `(uint8 kind, address pool, address tokenIn, address tokenOut, ...)`.
- */
-export function decodeVaultSwapParams(
-    input: string | undefined,
-): { pool: string; tokenIn: string; tokenOut: string } | null {
-    if (!input) return null;
-    const normalized = input.toLowerCase();
-    if (!normalized.startsWith(VAULT_SWAP_SELECTOR)) return null;
-
-    const argsHex = normalized.slice(VAULT_SWAP_SELECTOR.length);
-    if (argsHex.length < 64) return null;
-
-    let offsetBytes: number;
-    try {
-        const offsetBigInt = BigInt(`0x${argsHex.slice(0, 64)}`);
-        if (offsetBigInt > BigInt(Number.MAX_SAFE_INTEGER)) return null;
-        offsetBytes = Number(offsetBigInt);
-    } catch {
-        return null;
-    }
-
-    const tupleStart = offsetBytes * 2;
-    // Need 4 words inside the tuple: kind, pool, tokenIn, tokenOut.
-    if (argsHex.length < tupleStart + 256) return null;
-
-    const poolWord = argsHex.slice(tupleStart + 64, tupleStart + 128);
-    const tokenInWord = argsHex.slice(tupleStart + 128, tupleStart + 192);
-    const tokenOutWord = argsHex.slice(tupleStart + 192, tupleStart + 256);
-
-    return {
-        pool: `0x${poolWord.slice(24)}`,
-        tokenIn: `0x${tokenInWord.slice(24)}`,
-        tokenOut: `0x${tokenOutWord.slice(24)}`,
-    };
-}
-
-/**
- * Walks a Geth `callTracer` tree in DFS pre-order and returns the ordered, deduplicated
- * ancestor `CALL` address stack (outer -> inner, excluding the Vault itself) for every
- * non-reverted `Vault.swap(...)` invocation.
+ * Walks a Geth `callTracer` (`withLog: true`) tree in exact EVM log emission order and returns
+ * the deduplicated ancestor `CALL` address stack (outer -> inner, excluding the Vault) for every
+ * emitted Vault `Swap` log.
  *
- * `DELEGATECALL` frames are traversed so calls made through proxies/diamonds (e.g. LI.FI,
- * Dirol) are followed, without pushing the implementation/facet address onto the stack.
- * `STATICCALL` and reverted subtrees are skipped.
+ * Interleaving `frame.logs` with `frame.calls` via `log.position` (and sorting by `log.index`
+ * when present) guarantees nested `beforeSwap` / `afterSwap` hook swaps stay aligned with
+ * receipt `logIndex` order. `DELEGATECALL` frames are traversed without pushing their target
+ * address so proxy/diamond routers stay attributed cleanly; `STATICCALL` and reverted subtrees
+ * are skipped.
  */
 export function extractVaultSwapCallPaths(
     rootFrame: CallTraceFrame | null | undefined,
@@ -140,40 +165,52 @@ export function extractVaultSwapCallPaths(
         }
 
         const to = frame.to?.toLowerCase();
-        const input = frame.input?.toLowerCase() ?? '';
+        const nextStack = callType === 'DELEGATECALL' ? stack : to && to !== vault ? [...stack, to] : stack;
+        const calls = Array.isArray(frame.calls) ? frame.calls : [];
+        const logs = Array.isArray(frame.logs) ? frame.logs : [];
 
-        if (callType === 'DELEGATECALL') {
-            if (Array.isArray(frame.calls)) {
-                for (const child of frame.calls) {
-                    walk(child, stack);
-                }
-            }
-            return;
-        }
+        // Bucket Vault Swap logs emitted in this frame by their child-call `position`.
+        const swapLogsByPosition = new Map<number, TracedVaultSwap[]>();
+        for (const log of logs) {
+            if (log.address?.toLowerCase() !== vault) continue;
+            if (!Array.isArray(log.topics) || log.topics.length < 4) continue;
+            if (log.topics[0]?.toLowerCase() !== VAULT_SWAP_EVENT_TOPIC) continue;
 
-        if (to === vault && input.startsWith(VAULT_SWAP_SELECTOR)) {
-            const decoded = decodeVaultSwapParams(input);
-            results.push({
-                callPath: compactCallPath(stack, vault),
-                ...(decoded ?? {}),
+            const pool = decodeTopicAddress(log.topics[1]);
+            const tokenIn = decodeTopicAddress(log.topics[2]);
+            const tokenOut = decodeTopicAddress(log.topics[3]);
+            if (!pool || !tokenIn || !tokenOut) continue;
+
+            const rawPos = parseHexInt(log.position) ?? calls.length;
+            const pos = Math.max(0, Math.min(rawPos, calls.length));
+            const bucket = swapLogsByPosition.get(pos) ?? [];
+            bucket.push({
+                callPath: compactCallPath(nextStack, vault),
+                pool,
+                tokenIn,
+                tokenOut,
+                traceLogIndex: parseHexInt(log.index),
             });
-            if (Array.isArray(frame.calls)) {
-                for (const child of frame.calls) {
-                    walk(child, stack);
-                }
-            }
-            return;
+            swapLogsByPosition.set(pos, bucket);
         }
 
-        const nextStack = to && to !== vault ? [...stack, to] : stack;
-        if (Array.isArray(frame.calls)) {
-            for (const child of frame.calls) {
-                walk(child, nextStack);
+        for (let i = 0; i <= calls.length; i++) {
+            const emittedBeforeCall = swapLogsByPosition.get(i);
+            if (emittedBeforeCall) {
+                results.push(...emittedBeforeCall);
+            }
+            if (i < calls.length) {
+                walk(calls[i], nextStack);
             }
         }
     };
 
     walk(rootFrame, []);
+
+    if (results.length > 1 && results.every((entry) => entry.traceLogIndex !== undefined)) {
+        results.sort((a, b) => a.traceLogIndex! - b.traceLogIndex!);
+    }
+
     return results;
 }
 
@@ -182,8 +219,9 @@ function makeSwapTripleKey(pool: string, tokenIn: string, tokenOut: string): str
 }
 
 /**
- * Matches traced `Vault.swap` call paths to a transaction's `Swap` events (sorted by `logIndex`).
- * Returns a map of `swap.id -> callPath`, omitting any swap where attribution would be ambiguous.
+ * Matches traced Vault `Swap` log call paths (in EVM emission order) to a transaction's
+ * `Swap` events (sorted by receipt `logIndex`). Returns `swap.id -> callPath`, omitting any
+ * swap where attribution would be ambiguous.
  */
 export function matchTxSwapCallPaths(
     txSwaps: SwapCallPathTarget[],
@@ -197,18 +235,15 @@ export function matchTxSwapCallPaths(
     const sortedSwaps = [...txSwaps].sort((a, b) => a.logIndex - b.logIndex);
 
     if (tracedSwaps.length === sortedSwaps.length) {
-        const allCompatible = sortedSwaps.every((swap, idx) => {
+        const allMatch = sortedSwaps.every((swap, idx) => {
             const traced = tracedSwaps[idx];
-            if (!traced.pool || !traced.tokenIn || !traced.tokenOut) {
-                return true;
-            }
             return (
                 makeSwapTripleKey(traced.pool, traced.tokenIn, traced.tokenOut) ===
                 makeSwapTripleKey(swap.poolId, swap.tokenIn, swap.tokenOut)
             );
         });
 
-        if (allCompatible) {
+        if (allMatch) {
             for (let i = 0; i < sortedSwaps.length; i++) {
                 const callPath = tracedSwaps[i].callPath;
                 if (callPath.length > 0) {
@@ -219,27 +254,12 @@ export function matchTxSwapCallPaths(
         }
     }
 
-    // Fallback when counts differ (e.g. pagination split) or hooks reordered events:
-    // match by (pool, tokenIn, tokenOut) only when unambiguous.
-    const tracedByKey = new Map<string, TracedVaultSwap[]>();
-    for (const traced of tracedSwaps) {
-        if (!traced.pool || !traced.tokenIn || !traced.tokenOut) continue;
-        const key = makeSwapTripleKey(traced.pool, traced.tokenIn, traced.tokenOut);
-        const list = tracedByKey.get(key) ?? [];
-        list.push(traced);
-        tracedByKey.set(key, list);
-    }
+    // Subset fallback (e.g. pagination split): match by (pool, tokenIn, tokenOut) only when unambiguous.
+    const tracedByKey = _.groupBy(tracedSwaps, (entry) => makeSwapTripleKey(entry.pool, entry.tokenIn, entry.tokenOut));
+    const swapsByKey = _.groupBy(sortedSwaps, (swap) => makeSwapTripleKey(swap.poolId, swap.tokenIn, swap.tokenOut));
 
-    const swapsByKey = new Map<string, SwapCallPathTarget[]>();
-    for (const swap of sortedSwaps) {
-        const key = makeSwapTripleKey(swap.poolId, swap.tokenIn, swap.tokenOut);
-        const list = swapsByKey.get(key) ?? [];
-        list.push(swap);
-        swapsByKey.set(key, list);
-    }
-
-    for (const [key, swapsForKey] of swapsByKey.entries()) {
-        const tracedForKey = tracedByKey.get(key);
+    for (const [key, swapsForKey] of Object.entries(swapsByKey)) {
+        const tracedForKey = tracedByKey[key];
         if (!tracedForKey || tracedForKey.length === 0) continue;
 
         if (tracedForKey.length === swapsForKey.length) {
@@ -262,122 +282,254 @@ export function matchTxSwapCallPaths(
     return matched;
 }
 
-function createRpcCallTracer(rpcUrl: string, timeoutMs: number, fetchImpl: typeof fetch): TraceTransactionFn {
-    return async (txHash: string): Promise<CallTraceFrame | null> => {
-        const response = await fetchImpl(rpcUrl, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-                jsonrpc: '2.0',
-                id: 1,
-                method: 'debug_traceTransaction',
-                params: [txHash, { tracer: 'callTracer' }],
-            }),
-            signal: AbortSignal.timeout(timeoutMs),
-        });
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+    if (ms <= 0) return Promise.resolve();
+    if (signal?.aborted) return Promise.reject(new BatchDeadlineAbortError());
 
-        if (response.status === 403 || response.status === 405) {
-            throw new UnsupportedTraceMethodError(`HTTP ${response.status} ${response.statusText}`);
-        }
-        if (!response.ok) {
-            throw new Error(`HTTP ${response.status} ${response.statusText}`);
-        }
-
-        const payload = (await response.json()) as {
-            result?: CallTraceFrame | null;
-            error?: { code?: number; message?: string };
+    return new Promise<void>((resolve, reject) => {
+        const onAbort = () => {
+            clearTimeout(timer);
+            reject(new BatchDeadlineAbortError());
         };
+        const timer = setTimeout(() => {
+            signal?.removeEventListener('abort', onAbort);
+            resolve();
+        }, ms);
+        signal?.addEventListener('abort', onAbort, { once: true });
+    });
+}
 
-        if (payload.error) {
-            const code = payload.error.code;
-            const message = payload.error.message ?? 'Unknown JSON-RPC error';
-            if (code === -32601 || UNSUPPORTED_TRACE_PATTERN.test(message)) {
-                throw new UnsupportedTraceMethodError(`RPC ${code ?? 'error'}: ${message}`);
+function createRpcCallTracer(
+    rpcUrl: string,
+    timeoutMs: number,
+    maxRetries: number,
+    retryDelayMs: number,
+    fetchImpl: typeof fetch,
+): TraceTransactionFn {
+    return async (txHash: string, batchSignal?: AbortSignal): Promise<CallTraceFrame | null> => {
+        for (let attempt = 0; attempt <= maxRetries; attempt++) {
+            if (batchSignal?.aborted) {
+                throw new BatchDeadlineAbortError();
             }
-            throw new Error(`RPC ${code ?? 'error'}: ${message}`);
+
+            const requestController = new AbortController();
+            const onBatchAbort = () => requestController.abort();
+            batchSignal?.addEventListener('abort', onBatchAbort, { once: true });
+            const timeoutHandle = setTimeout(() => requestController.abort(), timeoutMs);
+
+            let response: Response;
+            try {
+                response = await fetchImpl(rpcUrl, {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify({
+                        jsonrpc: '2.0',
+                        id: 1,
+                        method: 'debug_traceTransaction',
+                        params: [txHash, { tracer: 'callTracer', tracerConfig: { withLog: true } }],
+                    }),
+                    signal: requestController.signal,
+                });
+            } catch (err) {
+                if (batchSignal?.aborted) {
+                    throw new BatchDeadlineAbortError();
+                }
+                throw err;
+            } finally {
+                clearTimeout(timeoutHandle);
+                batchSignal?.removeEventListener('abort', onBatchAbort);
+            }
+
+            if (response.status === 403 || response.status === 405) {
+                throw new UnsupportedTraceMethodError(`HTTP ${response.status} ${response.statusText}`);
+            }
+
+            if (response.status === 429) {
+                if (attempt < maxRetries) {
+                    await sleepAbortable(retryDelayMs * 2 ** attempt, batchSignal);
+                    continue;
+                }
+                throw new RateLimitTraceError(`HTTP 429 ${response.statusText}`);
+            }
+
+            if (!response.ok) {
+                throw new Error(`HTTP ${response.status} ${response.statusText}`);
+            }
+
+            const payload = (await response.json()) as {
+                result?: CallTraceFrame | null;
+                error?: { code?: number; message?: string };
+            };
+
+            if (payload.error) {
+                const code = payload.error.code;
+                const message = payload.error.message ?? 'Unknown JSON-RPC error';
+                if (code === -32601 || UNSUPPORTED_TRACE_PATTERN.test(message)) {
+                    throw new UnsupportedTraceMethodError(`RPC ${code ?? 'error'}: ${message}`);
+                }
+                if (code === -32005 || RATE_LIMIT_PATTERN.test(message)) {
+                    if (attempt < maxRetries) {
+                        await sleepAbortable(retryDelayMs * 2 ** attempt, batchSignal);
+                        continue;
+                    }
+                    throw new RateLimitTraceError(`RPC ${code ?? 'error'}: ${message}`);
+                }
+                throw new Error(`RPC ${code ?? 'error'}: ${message}`);
+            }
+
+            return payload.result ?? null;
         }
 
-        return payload.result ?? null;
+        return null;
     };
 }
 
 /**
- * Traces unique swap transactions via `debug_traceTransaction` (`callTracer`) and returns
- * a map of `swap.id -> callPath`. Never throws on RPC failures so swap sync stays resilient.
+ * Traces unique swap transactions via `debug_traceTransaction` (`callTracer`, `withLog: true`)
+ * and returns per-swap `callPath`s plus batch execution metrics. Never throws on RPC failures
+ * so swap ingestion remains resilient.
  */
-export async function fetchSwapCallPathsBySwapId(
+export async function fetchSwapCallPaths(
     swaps: SwapCallPathTarget[],
     chain: Chain,
     options: SwapCallPathsOptions = {},
-): Promise<Map<string, string[]>> {
-    const result = new Map<string, string[]>();
+): Promise<SwapCallPathsResult> {
+    const callPathsById = new Map<string, string[]>();
     if (swaps.length === 0) {
-        return result;
+        return { callPathsById, tracedTxs: 0, failedTxs: 0 };
     }
 
     const networkConfig = config[chain];
     const vaultAddress = options.vaultAddress ?? networkConfig?.contracts?.Vault;
     if (!vaultAddress) {
-        return result;
+        return { callPathsById, tracedTxs: 0, failedTxs: 0 };
     }
 
     let tracer = options.traceTransaction;
     if (!tracer) {
+        const cooldownUntil = unsupportedUntilByChain.get(chain) ?? 0;
+        if (Date.now() < cooldownUntil) {
+            return { callPathsById, tracedTxs: 0, failedTxs: 0, abortedReason: 'unsupported' };
+        }
+
         const rpcUrl = options.rpcUrl ?? networkConfig?.rpcUrl;
         if (!rpcUrl) {
-            return result;
+            return { callPathsById, tracedTxs: 0, failedTxs: 0 };
         }
-        tracer = createRpcCallTracer(rpcUrl, options.timeoutMs ?? DEFAULT_TRACE_TIMEOUT_MS, options.fetchImpl ?? fetch);
+        tracer = createRpcCallTracer(
+            rpcUrl,
+            options.timeoutMs ?? DEFAULT_TRACE_TIMEOUT_MS,
+            options.maxRetries ?? DEFAULT_MAX_RETRIES,
+            options.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS,
+            options.fetchImpl ?? fetch,
+        );
     }
 
-    const swapsByTx = new Map<string, SwapCallPathTarget[]>();
-    for (const swap of swaps) {
-        if (!swap.tx) continue;
-        const txKey = swap.tx.toLowerCase();
-        const list = swapsByTx.get(txKey) ?? [];
-        list.push(swap);
-        swapsByTx.set(txKey, list);
+    const swapsByTx = _.groupBy(
+        swaps.filter((swap) => Boolean(swap.tx)),
+        (swap) => swap.tx.toLowerCase(),
+    );
+    const txEntries = Object.entries(swapsByTx);
+    if (txEntries.length === 0) {
+        return { callPathsById, tracedTxs: 0, failedTxs: 0 };
     }
 
-    const txEntries = [...swapsByTx.entries()];
+    const batchController = options.maxDurationMs ? new AbortController() : undefined;
+    const deadlineTimer =
+        batchController && options.maxDurationMs
+            ? setTimeout(() => batchController.abort(), options.maxDurationMs)
+            : undefined;
+
     const concurrency = Math.max(1, Math.min(options.concurrency ?? DEFAULT_TRACE_CONCURRENCY, txEntries.length));
     let cursor = 0;
-    let unsupportedAborted = false;
+    let tracedTxs = 0;
+    let failedTxs = 0;
+    let abortedReason: SwapCallPathsResult['abortedReason'];
+    let sampleFailure: { txHash: string; reason: string } | undefined;
 
     const worker = async () => {
-        while (cursor < txEntries.length && !unsupportedAborted) {
+        while (cursor < txEntries.length && !abortedReason) {
+            if (batchController?.signal.aborted) {
+                abortedReason = 'deadline';
+                return;
+            }
             const idx = cursor++;
             const [txHash, txSwaps] = txEntries[idx];
             try {
-                const rootFrame = await tracer(txHash);
+                const rootFrame = await tracer(txHash, batchController?.signal);
+                tracedTxs++;
                 const tracedSwaps = extractVaultSwapCallPaths(rootFrame, vaultAddress);
                 const matched = matchTxSwapCallPaths(txSwaps, tracedSwaps);
                 for (const [swapId, callPath] of matched.entries()) {
-                    result.set(swapId, callPath);
+                    callPathsById.set(swapId, callPath);
                 }
             } catch (err) {
+                if (err instanceof BatchDeadlineAbortError || batchController?.signal.aborted) {
+                    abortedReason = 'deadline';
+                    return;
+                }
                 if (err instanceof UnsupportedTraceMethodError) {
-                    if (!unsupportedAborted) {
-                        unsupportedAborted = true;
+                    if (!options.traceTransaction) {
+                        unsupportedUntilByChain.set(chain, Date.now() + UNSUPPORTED_RPC_COOLDOWN_MS);
+                    }
+                    if (!abortedReason) {
+                        abortedReason = 'unsupported';
                         // rpcUrl carries the RPC API key, so keep it out of logs.
                         logger.warn('debug_traceTransaction unavailable on RPC; skipping swap callPath enrichment', {
                             chain,
+                            cooldownMinutes: UNSUPPORTED_RPC_COOLDOWN_MS / 60_000,
                             reason: err.message,
                         });
                     }
                     return;
                 }
-                logger.warn('Failed to trace swap transaction; falling back to subgraph attribution', {
-                    chain,
-                    txHash,
-                    reason: err instanceof Error ? err.message : String(err),
-                });
+                failedTxs++;
+                const reason = err instanceof Error ? err.message : String(err);
+                if (!sampleFailure) {
+                    sampleFailure = { txHash, reason };
+                }
+                if (err instanceof RateLimitTraceError && options.abortOnRateLimit) {
+                    if (!abortedReason) {
+                        abortedReason = 'rate_limited';
+                        logger.warn('Swap callPath enrichment rate-limited; aborting remaining traces in batch', {
+                            chain,
+                            tracedTxs,
+                            totalTxs: txEntries.length,
+                            reason,
+                        });
+                    }
+                    return;
+                }
             }
         }
     };
 
-    await Promise.all(Array.from({ length: concurrency }, () => worker()));
-    return result;
+    try {
+        await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    } finally {
+        if (deadlineTimer) {
+            clearTimeout(deadlineTimer);
+        }
+    }
+
+    if (abortedReason === 'deadline') {
+        logger.warn('Swap callPath enrichment hit batch deadline; storing swaps with partial attribution', {
+            chain,
+            tracedTxs,
+            totalTxs: txEntries.length,
+            maxDurationMs: options.maxDurationMs,
+        });
+    } else if (failedTxs > 0 && abortedReason !== 'rate_limited') {
+        logger.warn('Failed to trace some swap transactions; falling back to subgraph attribution', {
+            chain,
+            failedTxs,
+            totalTxs: txEntries.length,
+            sampleTxHash: sampleFailure?.txHash,
+            sampleReason: sampleFailure?.reason,
+        });
+    }
+
+    return { callPathsById, tracedTxs, failedTxs, abortedReason };
 }
 
 /**
@@ -401,7 +553,7 @@ export async function enrichSwapsWithCallPaths(
         tokenOut: swap.payload.tokenOut.address,
     }));
 
-    const callPathsById = await fetchSwapCallPathsBySwapId(targets, chain, options);
+    const { callPathsById } = await fetchSwapCallPaths(targets, chain, options);
     if (callPathsById.size === 0) {
         return swaps;
     }

@@ -3,12 +3,13 @@ import { Chain } from '@prisma/client';
 import { SwapEvent } from '../../../prisma/prisma-types';
 import {
     CallTraceFrame,
-    decodeVaultSwapParams,
+    CallTraceLog,
     enrichSwapsWithCallPaths,
     extractVaultSwapCallPaths,
-    fetchSwapCallPathsBySwapId,
+    fetchSwapCallPaths,
     matchTxSwapCallPaths,
-    VAULT_SWAP_SELECTOR,
+    resetSwapCallPathsCacheForTests,
+    VAULT_SWAP_EVENT_TOPIC,
 } from './swap-call-paths';
 
 const VAULT = '0xFF00009C1A83Ec25434522ef355b99e9a70000FF';
@@ -20,20 +21,29 @@ const COW_SETTLEMENT = '0x9008D19f58AAbD9eD0D60971565AA8510560ab41';
 const KYBER_ROUTER = '0x6131B5fae19EA4f9D964eAc0408E4408b66337b5';
 const KYBER_EXECUTOR = '0x8F10B468b06c6FD214B65F87778827F7D113f996';
 const SOLVER = '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+const HOOK = '0xcccccccccccccccccccccccccccccccccccccccc';
 
 const POOL_A = '0x1111111111111111111111111111111111111111';
 const POOL_B = '0x2222222222222222222222222222222222222222';
 const TOKEN_A = '0x3333333333333333333333333333333333333333';
 const TOKEN_B = '0x4444444444444444444444444444444444444444';
 
-function padAddress(address: string): string {
-    return address.toLowerCase().replace(/^0x/, '').padStart(64, '0');
+function topicAddress(address: string): string {
+    return `0x${address.toLowerCase().replace(/^0x/, '').padStart(64, '0')}`;
 }
 
-function encodeVaultSwapCalldata(pool: string, tokenIn: string, tokenOut: string): string {
-    const offset = '20'.padStart(64, '0');
-    const kind = '0'.padStart(64, '0');
-    return `${VAULT_SWAP_SELECTOR}${offset}${kind}${padAddress(pool)}${padAddress(tokenIn)}${padAddress(tokenOut)}`;
+function makeSwapLog(
+    pool: string,
+    tokenIn: string,
+    tokenOut: string,
+    opts: { position?: string; index?: string } = {},
+): CallTraceLog {
+    return {
+        address: VAULT,
+        topics: [VAULT_SWAP_EVENT_TOPIC, topicAddress(pool), topicAddress(tokenIn), topicAddress(tokenOut)],
+        data: '0x',
+        ...opts,
+    };
 }
 
 function makeSwapEvent(overrides: Partial<SwapEvent> = {}): SwapEvent {
@@ -60,20 +70,9 @@ function makeSwapEvent(overrides: Partial<SwapEvent> = {}): SwapEvent {
 
 describe('swap-call-paths enricher', () => {
     afterEach(() => {
+        resetSwapCallPathsCacheForTests();
+        vi.useRealTimers();
         vi.restoreAllMocks();
-    });
-
-    it('decodes pool, tokenIn, and tokenOut from Vault.swap calldata', () => {
-        const input = encodeVaultSwapCalldata(POOL_A, TOKEN_A, TOKEN_B);
-        expect(decodeVaultSwapParams(input)).toEqual({
-            pool: POOL_A,
-            tokenIn: TOKEN_A,
-            tokenOut: TOKEN_B,
-        });
-
-        expect(decodeVaultSwapParams('0x48c89491')).toBeNull();
-        expect(decodeVaultSwapParams(VAULT_SWAP_SELECTOR)).toBeNull();
-        expect(decodeVaultSwapParams(undefined)).toBeNull();
     });
 
     it('traverses DELEGATECALL facets without pushing them and deduplicates Vault unlock callbacks', () => {
@@ -96,7 +95,6 @@ describe('swap-call-paths enricher', () => {
                                         {
                                             type: 'CALL',
                                             to: VAULT,
-                                            input: '0x48c89491', // unlock
                                             calls: [
                                                 {
                                                     type: 'CALL',
@@ -105,7 +103,13 @@ describe('swap-call-paths enricher', () => {
                                                         {
                                                             type: 'CALL',
                                                             to: VAULT,
-                                                            input: encodeVaultSwapCalldata(POOL_A, TOKEN_A, TOKEN_B),
+                                                            calls: [{ type: 'CALL', to: POOL_A }],
+                                                            logs: [
+                                                                makeSwapLog(POOL_A, TOKEN_A, TOKEN_B, {
+                                                                    position: '0x1',
+                                                                    index: '0x7',
+                                                                }),
+                                                            ],
                                                         },
                                                     ],
                                                 },
@@ -127,8 +131,68 @@ describe('swap-call-paths enricher', () => {
                 pool: POOL_A,
                 tokenIn: TOKEN_A,
                 tokenOut: TOKEN_B,
+                traceLogIndex: 7,
             },
         ]);
+    });
+
+    it('preserves exact EVM log emission order for nested beforeSwap hook swaps on the same pool and pair', () => {
+        const trace: CallTraceFrame = {
+            type: 'CALL',
+            to: ONEINCH_ROUTER,
+            calls: [
+                {
+                    type: 'CALL',
+                    to: VAULT,
+                    calls: [
+                        // Child 0: beforeSwap hook performs a nested swap on the exact same (POOL_A, TOKEN_A, TOKEN_B)
+                        {
+                            type: 'CALL',
+                            to: HOOK,
+                            calls: [
+                                {
+                                    type: 'CALL',
+                                    to: VAULT,
+                                    calls: [{ type: 'CALL', to: POOL_A }],
+                                    logs: [
+                                        makeSwapLog(POOL_A, TOKEN_A, TOKEN_B, {
+                                            position: '0x1',
+                                            index: '0x2',
+                                        }),
+                                    ],
+                                },
+                            ],
+                        },
+                        // Child 1: pool.onSwap for outer swap
+                        { type: 'CALL', to: POOL_A },
+                    ],
+                    // Outer Swap log emitted AFTER child 0 (beforeSwap) and child 1 (onSwap)
+                    logs: [
+                        makeSwapLog(POOL_A, TOKEN_A, TOKEN_B, {
+                            position: '0x2',
+                            index: '0x5',
+                        }),
+                    ],
+                },
+            ],
+        };
+
+        const traced = extractVaultSwapCallPaths(trace, VAULT);
+        expect(traced.map((t) => t.callPath)).toEqual([
+            [ONEINCH_ROUTER.toLowerCase(), HOOK.toLowerCase()],
+            [ONEINCH_ROUTER.toLowerCase()],
+        ]);
+
+        const matched = matchTxSwapCallPaths(
+            [
+                { id: 'inner-swap', tx: '0xtx1', logIndex: 10, poolId: POOL_A, tokenIn: TOKEN_A, tokenOut: TOKEN_B },
+                { id: 'outer-swap', tx: '0xtx1', logIndex: 13, poolId: POOL_A, tokenIn: TOKEN_A, tokenOut: TOKEN_B },
+            ],
+            traced,
+        );
+
+        expect(matched.get('inner-swap')).toEqual([ONEINCH_ROUTER.toLowerCase(), HOOK.toLowerCase()]);
+        expect(matched.get('outer-swap')).toEqual([ONEINCH_ROUTER.toLowerCase()]);
     });
 
     it('isolates sibling branches in a batch settlement and ignores reverted / STATICCALL frames', () => {
@@ -145,7 +209,7 @@ describe('swap-call-paths enricher', () => {
                         {
                             type: 'CALL',
                             to: VAULT,
-                            input: encodeVaultSwapCalldata(POOL_A, TOKEN_A, TOKEN_B),
+                            logs: [makeSwapLog(POOL_A, TOKEN_A, TOKEN_B, { position: '0x0', index: '0x1' })],
                         },
                     ],
                 },
@@ -157,7 +221,7 @@ describe('swap-call-paths enricher', () => {
                         {
                             type: 'CALL',
                             to: VAULT,
-                            input: encodeVaultSwapCalldata(POOL_A, TOKEN_A, TOKEN_B),
+                            logs: [makeSwapLog(POOL_A, TOKEN_A, TOKEN_B, { position: '0x0', index: '0x2' })],
                         },
                     ],
                 },
@@ -173,7 +237,7 @@ describe('swap-call-paths enricher', () => {
                                 {
                                     type: 'CALL',
                                     to: VAULT,
-                                    input: encodeVaultSwapCalldata(POOL_A, TOKEN_A, TOKEN_B),
+                                    logs: [makeSwapLog(POOL_A, TOKEN_A, TOKEN_B, { position: '0x0', index: '0x3' })],
                                 },
                             ],
                         },
@@ -187,7 +251,7 @@ describe('swap-call-paths enricher', () => {
                         {
                             type: 'CALL',
                             to: VAULT,
-                            input: encodeVaultSwapCalldata(POOL_B, TOKEN_B, TOKEN_A),
+                            logs: [makeSwapLog(POOL_B, TOKEN_B, TOKEN_A, { position: '0x0', index: '0x8' })],
                         },
                     ],
                 },
@@ -201,12 +265,14 @@ describe('swap-call-paths enricher', () => {
                 pool: POOL_A,
                 tokenIn: TOKEN_A,
                 tokenOut: TOKEN_B,
+                traceLogIndex: 3,
             },
             {
                 callPath: [COW_SETTLEMENT.toLowerCase(), SOLVER.toLowerCase()],
                 pool: POOL_B,
                 tokenIn: TOKEN_B,
                 tokenOut: TOKEN_A,
+                traceLogIndex: 8,
             },
         ]);
     });
@@ -263,7 +329,7 @@ describe('swap-call-paths enricher', () => {
                                 {
                                     type: 'CALL',
                                     to: VAULT,
-                                    input: encodeVaultSwapCalldata(POOL_A, TOKEN_A, TOKEN_B),
+                                    logs: [makeSwapLog(POOL_A, TOKEN_A, TOKEN_B, { position: '0x0', index: '0x1' })],
                                 },
                             ],
                         },
@@ -276,7 +342,7 @@ describe('swap-call-paths enricher', () => {
                         {
                             type: 'CALL',
                             to: VAULT,
-                            input: encodeVaultSwapCalldata(POOL_B, TOKEN_B, TOKEN_A),
+                            logs: [makeSwapLog(POOL_B, TOKEN_B, TOKEN_A, { position: '0x0', index: '0x4' })],
                         },
                     ],
                 },
@@ -309,37 +375,157 @@ describe('swap-call-paths enricher', () => {
         expect(enriched[1].payload.callPath).toEqual([COW_SETTLEMENT.toLowerCase(), SOLVER.toLowerCase()]);
     });
 
-    it('short-circuits remaining RPC calls when debug_traceTransaction is unsupported', async () => {
-        const fetchMock = vi.fn().mockResolvedValue(
-            new Response(
-                JSON.stringify({
-                    jsonrpc: '2.0',
-                    id: 1,
-                    error: {
-                        code: -32601,
-                        message: 'the method debug_traceTransaction does not exist/is not available',
-                    },
+    it('aborts remaining traces once maxDurationMs batch deadline expires', async () => {
+        const traceTransaction = vi.fn().mockImplementation(
+            (txHash: string, signal?: AbortSignal) =>
+                new Promise<CallTraceFrame | null>((resolve, reject) => {
+                    if (txHash === '0xtx0') {
+                        resolve({
+                            type: 'CALL',
+                            to: ONEINCH_ROUTER,
+                            calls: [
+                                {
+                                    type: 'CALL',
+                                    to: VAULT,
+                                    logs: [makeSwapLog(POOL_A, TOKEN_A, TOKEN_B, { position: '0x0', index: '0x1' })],
+                                },
+                            ],
+                        });
+                        return;
+                    }
+                    signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), {
+                        once: true,
+                    });
                 }),
-                { status: 200, headers: { 'content-type': 'application/json' } },
-            ),
         );
 
-        const targets = Array.from({ length: 10 }, (_, idx) => ({
-            id: `swap-${idx}`,
-            tx: `0xtx${idx}`,
-            logIndex: idx,
-            poolId: POOL_A,
-            tokenIn: TOKEN_A,
-            tokenOut: TOKEN_B,
-        }));
+        const targets = [
+            { id: 'swap-0', tx: '0xtx0', logIndex: 1, poolId: POOL_A, tokenIn: TOKEN_A, tokenOut: TOKEN_B },
+            { id: 'swap-1', tx: '0xtx1', logIndex: 2, poolId: POOL_A, tokenIn: TOKEN_A, tokenOut: TOKEN_B },
+            { id: 'swap-2', tx: '0xtx2', logIndex: 3, poolId: POOL_A, tokenIn: TOKEN_A, tokenOut: TOKEN_B },
+        ];
 
-        const result = await fetchSwapCallPathsBySwapId(targets, Chain.MAINNET, {
+        const result = await fetchSwapCallPaths(targets, Chain.MAINNET, {
+            traceTransaction,
+            concurrency: 1,
+            maxDurationMs: 30,
+        });
+
+        expect(result.abortedReason).toBe('deadline');
+        expect(result.callPathsById.get('swap-0')).toEqual([ONEINCH_ROUTER.toLowerCase()]);
+        expect(result.callPathsById.has('swap-1')).toBe(false);
+        expect(traceTransaction).toHaveBeenCalledTimes(2);
+    });
+
+    it('short-circuits unsupported RPCs and caches per-chain cooldown across cycles', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date('2026-12-04T12:00:00Z'));
+
+        const fetchMock = vi.fn().mockImplementation(
+            async () =>
+                new Response(
+                    JSON.stringify({
+                        jsonrpc: '2.0',
+                        id: 1,
+                        error: {
+                            code: -32601,
+                            message: 'the method debug_traceTransaction does not exist/is not available',
+                        },
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } },
+                ),
+        );
+
+        const targets = [
+            { id: 'swap-0', tx: '0xtx0', logIndex: 0, poolId: POOL_A, tokenIn: TOKEN_A, tokenOut: TOKEN_B },
+            { id: 'swap-1', tx: '0xtx1', logIndex: 1, poolId: POOL_A, tokenIn: TOKEN_A, tokenOut: TOKEN_B },
+        ];
+
+        const first = await fetchSwapCallPaths(targets, Chain.SEPOLIA, {
             rpcUrl: 'https://rpc.example.invalid/secret-key',
             concurrency: 1,
             fetchImpl: fetchMock as unknown as typeof fetch,
         });
 
-        expect(result.size).toBe(0);
+        expect(first.callPathsById.size).toBe(0);
+        expect(first.abortedReason).toBe('unsupported');
         expect(fetchMock).toHaveBeenCalledTimes(1);
+
+        // Second cycle within the 1h cooldown skips RPC entirely
+        const second = await fetchSwapCallPaths(targets, Chain.SEPOLIA, {
+            rpcUrl: 'https://rpc.example.invalid/secret-key',
+            concurrency: 1,
+            fetchImpl: fetchMock as unknown as typeof fetch,
+        });
+
+        expect(second.abortedReason).toBe('unsupported');
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+
+        // Advancing past cooldown probes again
+        vi.advanceTimersByTime(60 * 60 * 1000 + 1);
+        await fetchSwapCallPaths(targets, Chain.SEPOLIA, {
+            rpcUrl: 'https://rpc.example.invalid/secret-key',
+            concurrency: 1,
+            fetchImpl: fetchMock as unknown as typeof fetch,
+        });
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('retries HTTP 429 rate limits and aborts live batches when retries are exhausted', async () => {
+        const successTrace: CallTraceFrame = {
+            type: 'CALL',
+            to: ONEINCH_ROUTER,
+            calls: [
+                {
+                    type: 'CALL',
+                    to: VAULT,
+                    logs: [makeSwapLog(POOL_A, TOKEN_A, TOKEN_B, { position: '0x0', index: '0x1' })],
+                },
+            ],
+        };
+
+        const retryFetch = vi
+            .fn()
+            .mockResolvedValueOnce(new Response('rate limited', { status: 429 }))
+            .mockResolvedValueOnce(
+                new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: successTrace }), {
+                    status: 200,
+                    headers: { 'content-type': 'application/json' },
+                }),
+            );
+
+        const target = [
+            { id: 'swap-0', tx: '0xtx0', logIndex: 1, poolId: POOL_A, tokenIn: TOKEN_A, tokenOut: TOKEN_B },
+        ];
+        const recovered = await fetchSwapCallPaths(target, Chain.BASE, {
+            rpcUrl: 'https://rpc.example.invalid/key',
+            maxRetries: 1,
+            retryDelayMs: 1,
+            fetchImpl: retryFetch as unknown as typeof fetch,
+        });
+
+        expect(retryFetch).toHaveBeenCalledTimes(2);
+        expect(recovered.callPathsById.get('swap-0')).toEqual([ONEINCH_ROUTER.toLowerCase()]);
+
+        // Persistent 429 with abortOnRateLimit aborts remaining txs in the batch
+        const always429 = vi.fn().mockResolvedValue(new Response('rate limited', { status: 429 }));
+        const multiTargets = [
+            { id: 'swap-0', tx: '0xtx0', logIndex: 1, poolId: POOL_A, tokenIn: TOKEN_A, tokenOut: TOKEN_B },
+            { id: 'swap-1', tx: '0xtx1', logIndex: 2, poolId: POOL_A, tokenIn: TOKEN_A, tokenOut: TOKEN_B },
+            { id: 'swap-2', tx: '0xtx2', logIndex: 3, poolId: POOL_A, tokenIn: TOKEN_A, tokenOut: TOKEN_B },
+        ];
+
+        const throttled = await fetchSwapCallPaths(multiTargets, Chain.BASE, {
+            rpcUrl: 'https://rpc.example.invalid/key',
+            concurrency: 1,
+            maxRetries: 1,
+            retryDelayMs: 1,
+            abortOnRateLimit: true,
+            fetchImpl: always429 as unknown as typeof fetch,
+        });
+
+        expect(throttled.abortedReason).toBe('rate_limited');
+        expect(throttled.failedTxs).toBe(1);
+        expect(always429).toHaveBeenCalledTimes(2); // 1 initial + 1 retry on tx0, then stopped
     });
 });

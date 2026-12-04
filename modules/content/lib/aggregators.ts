@@ -135,7 +135,11 @@ export function hasSwapAttribution(attribution: SwapAttributionInput): boolean {
  *
  * When a per-swap `callPath` from an RPC call trace is present, only addresses on that exact
  * call stack are matched (preventing sibling-branch contamination in batch settlements such as CoW).
- * Otherwise, falls back to `[txTo, ...tokenSenders]` from subgraph attribution.
+ *
+ * When `callPath` is absent, falls back to `txTo` plus receipt-level `tokenSenders`. If
+ * `tokenSenders` matches two or more distinct aggregators different from `txTo` (e.g. an untraced
+ * multi-branch batch settlement), those ambiguous sibling senders are omitted and only `txTo` is
+ * returned so separate branches are never merged into a fabricated multi-hop route.
  */
 export function resolveSwapAggregators(
     chain: Chain,
@@ -151,37 +155,40 @@ export function resolveSwapAggregators(
         return [];
     }
 
-    const candidates =
-        attribution.callPath && attribution.callPath.length > 0
-            ? attribution.callPath
-            : [...(attribution.txTo ? [attribution.txTo] : []), ...(attribution.tokenSenders ?? [])];
+    if (attribution.callPath && attribution.callPath.length > 0) {
+        const resolved: ResolvedAggregator[] = [];
+        const seenIds = new Set<string>();
 
-    if (candidates.length === 0) {
-        return [];
+        for (const address of attribution.callPath) {
+            if (!address) continue;
+            const match = lookup.get(makeKey(chainId, address));
+            if (match && !seenIds.has(match.id)) {
+                seenIds.add(match.id);
+                resolved.push(match);
+            }
+        }
+
+        return resolved;
     }
 
-    const resolved: ResolvedAggregator[] = [];
-    const seenIds = new Set<string>();
+    const txToMatch = attribution.txTo ? (lookup.get(makeKey(chainId, attribution.txTo)) ?? null) : null;
+    const distinctSenderMatches: ResolvedAggregator[] = [];
+    const seenSenderIds = new Set<string>(txToMatch ? [txToMatch.id] : []);
 
-    for (const address of candidates) {
-        if (!address) continue;
-        const match = lookup.get(makeKey(chainId, address));
-        if (match && !seenIds.has(match.id)) {
-            seenIds.add(match.id);
-            resolved.push(match);
+    for (const sender of attribution.tokenSenders ?? []) {
+        if (!sender) continue;
+        const match = lookup.get(makeKey(chainId, sender));
+        if (match && !seenSenderIds.has(match.id)) {
+            seenSenderIds.add(match.id);
+            distinctSenderMatches.push(match);
         }
     }
 
-    return resolved;
-}
+    if (distinctSenderMatches.length === 1) {
+        return txToMatch ? [txToMatch, distinctSenderMatches[0]] : [distinctSenderMatches[0]];
+    }
 
-/** Matches the first Vault token sender on `chain` against the aggregator lookup map. */
-export function resolveSwapAggregator(
-    chain: Chain,
-    tokenSenders: string[] | undefined,
-    lookup: AggregatorLookup,
-): ResolvedAggregator | null {
-    return resolveSwapAggregators(chain, { tokenSenders }, lookup)[0] ?? null;
+    return txToMatch ? [txToMatch] : [];
 }
 
 export function resetAggregatorCacheForTests(): void {

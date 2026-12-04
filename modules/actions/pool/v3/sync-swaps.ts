@@ -7,6 +7,9 @@ import { swapsUsd } from '../../../sources/enrichers/swaps-usd';
 import { eventsRepository, EventStoreRepository, LatestEventRepository } from '../../../repositories/events';
 import { getLastSyncedBlock, upsertLastSyncedBlock } from '../../last-synced-block';
 
+const LIVE_TRACE_MAX_DURATION_MS = 15_000;
+const LIVE_TRACE_TIMEOUT_MS = 5_000;
+
 /**
  * Adds all swaps since daysToSync to the database. Checks for latest synced swap to avoid duplicate work.
  *
@@ -28,8 +31,13 @@ export async function syncSwaps(
 
     // TODO: parse batchSwaps, if needed
 
-    // Enrich with call paths (best-effort RPC trace) and USD values
-    const tracedSwaps = await enrichSwapsWithCallPaths(dbSwaps, chain);
+    // Enrich with call paths (bounded best-effort RPC trace) and USD values
+    const tracedSwaps = await enrichSwapsWithCallPaths(dbSwaps, chain, {
+        maxDurationMs: LIVE_TRACE_MAX_DURATION_MS,
+        timeoutMs: LIVE_TRACE_TIMEOUT_MS,
+        maxRetries: 1,
+        abortOnRateLimit: true,
+    });
     const dbEntries = await swapsUsd(tracedSwaps, chain);
     await eventRepo.storeEvents(dbEntries);
 
