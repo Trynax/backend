@@ -131,6 +131,40 @@ export function hasSwapAttribution(attribution: SwapAttributionInput): boolean {
 }
 
 /**
+ * Returns true when `txTo` and every non-empty `tokenSender` resolve to the exact same
+ * aggregator `id` on `chain` (e.g. `1inch Router` + `1inch Executor`). Used to skip redundant
+ * RPC call traces on direct single-swap aggregator transactions while still tracing whenever
+ * any sender is unknown or belongs to a different aggregator.
+ */
+export function isDirectSingleAggregatorTx(
+    chain: Chain,
+    txTo: string | null | undefined,
+    tokenSenders: string[] | undefined,
+    lookup: AggregatorLookup,
+): boolean {
+    if (!txTo || !tokenSenders || tokenSenders.length === 0 || lookup.size === 0) {
+        return false;
+    }
+
+    const chainId = chainToChainId[chain];
+    if (!chainId) {
+        return false;
+    }
+
+    const txToMatch = lookup.get(makeKey(chainId, txTo));
+    if (!txToMatch) {
+        return false;
+    }
+
+    const normalizedSenders = tokenSenders.filter(Boolean);
+    if (normalizedSenders.length === 0) {
+        return false;
+    }
+
+    return normalizedSenders.every((sender) => lookup.get(makeKey(chainId, sender))?.id === txToMatch.id);
+}
+
+/**
  * Resolves all distinct aggregators involved in a swap, ordered from outermost router/settlement
  * contract to innermost vault executor.
  *

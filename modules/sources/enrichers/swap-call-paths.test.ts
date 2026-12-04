@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Chain } from '@prisma/client';
 import { SwapEvent } from '../../../prisma/prisma-types';
+import { buildAggregatorLookup } from '../../content/lib/aggregators';
 import {
     CallTraceFrame,
     CallTraceLog,
@@ -704,5 +705,109 @@ describe('swap-call-paths enricher', () => {
         expect(result.callPathsById.has('swap-router')).toBe(false);
         expect(result.callPathsById.has('swap-batch-router')).toBe(false);
         expect(result.callPathsById.get('swap-1inch')).toEqual([ONEINCH_ROUTER.toLowerCase()]);
+    });
+
+    it('skips tracing single-swap direct aggregator txs only when txTo and all tokenSenders share one aggregator id', async () => {
+        const lookup = buildAggregatorLookup([
+            {
+                id: 'aggregator_1inch',
+                name: '1inch',
+                logo: '1inch.png',
+                addresses: {
+                    '1': [ONEINCH_ROUTER, ONEINCH_EXECUTOR],
+                },
+            },
+            {
+                id: 'aggregator_lifi',
+                name: 'LI.FI',
+                logo: 'lifi.png',
+                addresses: {
+                    '1': [LIFI_DIAMOND],
+                },
+            },
+        ]);
+
+        const traceTransaction = vi.fn().mockResolvedValue({
+            type: 'CALL',
+            to: ONEINCH_ROUTER,
+            calls: [
+                {
+                    type: 'CALL',
+                    to: VAULT,
+                    logs: [makeSwapLog(POOL_A, TOKEN_A, TOKEN_B, { position: '0x0', index: '0x1' })],
+                },
+            ],
+        } satisfies CallTraceFrame);
+
+        const result = await fetchSwapCallPaths(
+            [
+                // Skipped: single swap, txTo + all tokenSenders map to aggregator_1inch
+                {
+                    id: 'swap-direct-1inch',
+                    tx: '0xtx_direct_1inch',
+                    logIndex: 1,
+                    poolId: POOL_A,
+                    tokenIn: TOKEN_A,
+                    tokenOut: TOKEN_B,
+                    txTo: ONEINCH_ROUTER,
+                    tokenSenders: [ONEINCH_EXECUTOR],
+                    txSwapCount: 1,
+                },
+                // Traced: unknown sender under 1inch router (could be unlisted inner executor)
+                {
+                    id: 'swap-1inch-unknown-sender',
+                    tx: '0xtx_unknown_sender',
+                    logIndex: 2,
+                    poolId: POOL_A,
+                    tokenIn: TOKEN_A,
+                    tokenOut: TOKEN_B,
+                    txTo: ONEINCH_ROUTER,
+                    tokenSenders: [SOLVER],
+                    txSwapCount: 1,
+                },
+                // Traced: meta-aggregation (LI.FI -> 1inch)
+                {
+                    id: 'swap-lifi-1inch',
+                    tx: '0xtx_lifi_1inch',
+                    logIndex: 3,
+                    poolId: POOL_A,
+                    tokenIn: TOKEN_A,
+                    tokenOut: TOKEN_B,
+                    txTo: LIFI_DIAMOND,
+                    tokenSenders: [ONEINCH_EXECUTOR],
+                    txSwapCount: 1,
+                },
+                // Traced: multi-swap tx even when txTo and tokenSenders match 1inch
+                {
+                    id: 'swap-multi-1',
+                    tx: '0xtx_multi_1inch',
+                    logIndex: 4,
+                    poolId: POOL_A,
+                    tokenIn: TOKEN_A,
+                    tokenOut: TOKEN_B,
+                    txTo: ONEINCH_ROUTER,
+                    tokenSenders: [ONEINCH_EXECUTOR],
+                    txSwapCount: 2,
+                },
+                {
+                    id: 'swap-multi-2',
+                    tx: '0xtx_multi_1inch',
+                    logIndex: 5,
+                    poolId: POOL_B,
+                    tokenIn: TOKEN_B,
+                    tokenOut: TOKEN_A,
+                    txTo: ONEINCH_ROUTER,
+                    tokenSenders: [ONEINCH_EXECUTOR],
+                    txSwapCount: 2,
+                },
+            ],
+            Chain.MAINNET,
+            { traceTransaction, aggregatorLookup: lookup },
+        );
+
+        const tracedHashes = traceTransaction.mock.calls.map((call) => call[0]);
+        expect(tracedHashes).not.toContain('0xtx_direct_1inch');
+        expect(tracedHashes).toEqual(['0xtx_unknown_sender', '0xtx_lifi_1inch', '0xtx_multi_1inch']);
+        expect(result.tracedTxs).toBe(3);
     });
 });

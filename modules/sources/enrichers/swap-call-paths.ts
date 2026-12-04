@@ -3,6 +3,7 @@ import _ from 'lodash';
 import config from '../../../config';
 import { SwapEvent } from '../../../prisma/prisma-types';
 import { logger } from '../../common/logger';
+import { AggregatorLookup, getAggregatorLookup, isDirectSingleAggregatorTx } from '../../content/lib/aggregators';
 
 /** Topic0 for `Vault.Swap(address indexed pool, address indexed tokenIn, address indexed tokenOut, ...)`. */
 export const VAULT_SWAP_EVENT_TOPIC = '0x0874b2d545cb271cdbda4e093020c452328b24af12382ed62c4d00f5c26709db';
@@ -65,12 +66,15 @@ export interface SwapCallPathTarget {
     tokenIn: string;
     tokenOut: string;
     txTo?: string | null;
+    tokenSenders?: string[];
+    txSwapCount?: number;
 }
 
 export type TraceTransactionFn = (txHash: string, signal?: AbortSignal) => Promise<CallTraceFrame | null>;
 
 export interface SwapCallPathsOptions {
     traceTransaction?: TraceTransactionFn;
+    aggregatorLookup?: AggregatorLookup;
     rpcUrl?: string;
     vaultAddress?: string;
     concurrency?: number;
@@ -483,10 +487,32 @@ export async function fetchSwapCallPaths(
         swaps.filter((swap) => Boolean(swap.tx)),
         (swap) => swap.tx.toLowerCase(),
     );
-    const txEntries = Object.entries(swapsByTx).filter(([, txSwaps]) => {
+    let txEntries = Object.entries(swapsByTx).filter(([, txSwaps]) => {
         const txTo = txSwaps.find((swap) => Boolean(swap.txTo))?.txTo?.toLowerCase();
         return !(txTo && directRouters.has(txTo));
     });
+    if (txEntries.length === 0) {
+        return { callPathsById, tracedTxs: 0, failedTxs: 0 };
+    }
+
+    const hasDirectAggregatorCandidate = txEntries.some(
+        ([, txSwaps]) =>
+            txSwaps.length === 1 &&
+            (txSwaps[0].txSwapCount ?? 1) === 1 &&
+            Boolean(txSwaps[0].txTo) &&
+            (txSwaps[0].tokenSenders?.length ?? 0) > 0,
+    );
+    if (hasDirectAggregatorCandidate) {
+        const lookup = options.aggregatorLookup ?? (options.traceTransaction ? undefined : await getAggregatorLookup());
+        if (lookup && lookup.size > 0) {
+            txEntries = txEntries.filter(([, txSwaps]) => {
+                if (txSwaps.length !== 1 || (txSwaps[0].txSwapCount ?? 1) !== 1) {
+                    return true;
+                }
+                return !isDirectSingleAggregatorTx(chain, txSwaps[0].txTo, txSwaps[0].tokenSenders, lookup);
+            });
+        }
+    }
     if (txEntries.length === 0) {
         return { callPathsById, tracedTxs: 0, failedTxs: 0 };
     }
@@ -609,6 +635,8 @@ export async function enrichSwapsWithCallPaths(
         tokenIn: swap.payload.tokenIn.address,
         tokenOut: swap.payload.tokenOut.address,
         txTo: swap.payload.txTo,
+        tokenSenders: swap.payload.tokenSenders,
+        txSwapCount: swap.payload.txSwapCount,
     }));
 
     const { callPathsById } = await fetchSwapCallPaths(targets, chain, options);

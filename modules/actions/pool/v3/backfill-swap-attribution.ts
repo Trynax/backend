@@ -106,27 +106,29 @@ export async function backfillSwapAttribution(
         const callPathsById = new Map<string, string[]>();
 
         if (shouldTrace && !tracingUnsupported) {
-            const swapsToTrace = txChunk
-                .filter((txSwaps) => {
-                    const allTraced = txSwaps.every((swap) => alreadyTracedIds.has(swap.id));
-                    if (allTraced) {
-                        skippedAlreadyTraced += txSwaps.length;
-                    }
-                    return !allTraced;
-                })
-                .flat();
+            const txGroupsToTrace = txChunk.filter((txSwaps) => {
+                const allTraced = txSwaps.every((swap) => alreadyTracedIds.has(swap.id));
+                if (allTraced) {
+                    skippedAlreadyTraced += txSwaps.length;
+                }
+                return !allTraced;
+            });
 
-            if (swapsToTrace.length > 0) {
+            if (txGroupsToTrace.length > 0) {
                 const traceResult = await fetchSwapCallPaths(
-                    swapsToTrace.map((swap) => ({
-                        id: swap.id,
-                        tx: swap.transactionHash,
-                        logIndex: Number(swap.logIndex),
-                        poolId: swap.pool,
-                        tokenIn: swap.tokenIn,
-                        tokenOut: swap.tokenOut,
-                        txTo: swap.txTo,
-                    })),
+                    txGroupsToTrace.flatMap((txSwaps) =>
+                        txSwaps.map((swap) => ({
+                            id: swap.id,
+                            tx: swap.transactionHash,
+                            logIndex: Number(swap.logIndex),
+                            poolId: swap.pool,
+                            tokenIn: swap.tokenIn,
+                            tokenOut: swap.tokenOut,
+                            txTo: swap.txTo,
+                            tokenSenders: swap.tokenSenders,
+                            txSwapCount: txSwaps.length,
+                        })),
+                    ),
                     chain,
                     {
                         ...(options.traceTransaction ? { traceTransaction: options.traceTransaction } : {}),
