@@ -471,6 +471,57 @@ describe('swap-call-paths enricher', () => {
         expect(fetchMock).toHaveBeenCalledTimes(2);
     });
 
+    it('treats HTTP 403 and non--32601 RPC errors as normal per-tx failures without triggering unsupported cooldown', async () => {
+        const successTrace: CallTraceFrame = {
+            type: 'CALL',
+            to: ONEINCH_ROUTER,
+            calls: [
+                {
+                    type: 'CALL',
+                    to: VAULT,
+                    logs: [makeSwapLog(POOL_A, TOKEN_A, TOKEN_B, { position: '0x0', index: '0x1' })],
+                },
+            ],
+        };
+
+        const fetchMock = vi
+            .fn()
+            .mockResolvedValueOnce(new Response('forbidden', { status: 403 }))
+            .mockResolvedValueOnce(
+                new Response(
+                    JSON.stringify({
+                        jsonrpc: '2.0',
+                        id: 1,
+                        error: { code: -32000, message: 'tracing this tx type is not supported' },
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } },
+                ),
+            )
+            .mockResolvedValueOnce(
+                new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: successTrace }), {
+                    status: 200,
+                    headers: { 'content-type': 'application/json' },
+                }),
+            );
+
+        const targets = [
+            { id: 'swap-0', tx: '0xtx0', logIndex: 0, poolId: POOL_A, tokenIn: TOKEN_A, tokenOut: TOKEN_B },
+            { id: 'swap-1', tx: '0xtx1', logIndex: 1, poolId: POOL_A, tokenIn: TOKEN_A, tokenOut: TOKEN_B },
+            { id: 'swap-2', tx: '0xtx2', logIndex: 2, poolId: POOL_A, tokenIn: TOKEN_A, tokenOut: TOKEN_B },
+        ];
+
+        const result = await fetchSwapCallPaths(targets, Chain.MONAD, {
+            rpcUrl: 'https://rpc.example.invalid/secret-key',
+            concurrency: 1,
+            fetchImpl: fetchMock as unknown as typeof fetch,
+        });
+
+        expect(fetchMock).toHaveBeenCalledTimes(3);
+        expect(result.abortedReason).toBeUndefined();
+        expect(result.failedTxs).toBe(2);
+        expect(result.callPathsById.get('swap-2')).toEqual([ONEINCH_ROUTER.toLowerCase()]);
+    });
+
     it('retries HTTP 429 rate limits and aborts live batches when retries are exhausted', async () => {
         const successTrace: CallTraceFrame = {
             type: 'CALL',

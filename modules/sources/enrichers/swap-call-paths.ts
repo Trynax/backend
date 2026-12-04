@@ -13,7 +13,6 @@ const DEFAULT_MAX_RETRIES = 2;
 const DEFAULT_RETRY_DELAY_MS = 500;
 const UNSUPPORTED_RPC_COOLDOWN_MS = 60 * 60 * 1000;
 
-const UNSUPPORTED_TRACE_PATTERN = /method not found|not supported|not enabled|not allowed|forbidden|disabled/i;
 const RATE_LIMIT_PATTERN = /rate limit|too many requests|429|quota|capacity|cu limit|compute units/i;
 
 export interface CallTraceLog {
@@ -363,7 +362,7 @@ function createRpcCallTracer(
                     signal: requestController.signal,
                 });
 
-                if (response.status === 403 || response.status === 405) {
+                if (response.status === 405) {
                     void response.body?.cancel().catch(() => undefined);
                     throw new UnsupportedTraceMethodError(`HTTP ${response.status} ${response.statusText}`);
                 }
@@ -402,8 +401,8 @@ function createRpcCallTracer(
             if (payload?.error) {
                 const code = payload.error.code;
                 const message = payload.error.message ?? 'Unknown JSON-RPC error';
-                if (code === -32601 || UNSUPPORTED_TRACE_PATTERN.test(message)) {
-                    throw new UnsupportedTraceMethodError(`RPC ${code ?? 'error'}: ${message}`);
+                if (code === -32601) {
+                    throw new UnsupportedTraceMethodError(`RPC ${code}: ${message}`);
                 }
                 if (code === -32005 || RATE_LIMIT_PATTERN.test(message)) {
                     if (attempt < maxRetries) {
