@@ -260,7 +260,7 @@ export function matchTxSwapCallPaths(
 
     for (const [key, swapsForKey] of Object.entries(swapsByKey)) {
         const tracedForKey = tracedByKey[key];
-        if (!tracedForKey || tracedForKey.length === 0) continue;
+        if (!tracedForKey || tracedForKey.length < swapsForKey.length) continue;
 
         if (tracedForKey.length === swapsForKey.length) {
             for (let i = 0; i < swapsForKey.length; i++) {

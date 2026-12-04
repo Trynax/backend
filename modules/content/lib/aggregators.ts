@@ -123,12 +123,16 @@ export interface SwapAttributionInput {
     txSwapCount?: number;
 }
 
-export function hasSwapAttribution(attribution: SwapAttributionInput): boolean {
-    return (
-        (attribution.callPath?.length ?? 0) > 0 ||
-        Boolean(attribution.txTo) ||
-        (attribution.txSwapCount === 1 && (attribution.tokenSenders?.length ?? 0) > 0)
-    );
+export function hasSwapAttribution(chain: Chain, attribution: SwapAttributionInput): boolean {
+    if ((attribution.callPath?.length ?? 0) > 0) {
+        return true;
+    }
+
+    if (isFrontierDirectRouter(chain, attribution.txTo)) {
+        return false;
+    }
+
+    return Boolean(attribution.txTo) || (attribution.txSwapCount === 1 && (attribution.tokenSenders?.length ?? 0) > 0);
 }
 
 /**

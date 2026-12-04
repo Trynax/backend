@@ -93,10 +93,15 @@ describe('poolResolvers GqlPoolSwapEventV3 aggregator attribution', () => {
         expect(getLookupSpy).not.toHaveBeenCalled();
     });
 
-    it('returns empty aggregators and null aggregator without fetching metadata when swaps lack attribution', async () => {
+    it('returns empty aggregators and null aggregator without fetching metadata when swaps lack attribution or use a direct Frontier router', async () => {
         const emptySwap = makeSwapEvent('0xswap_empty', { tokenSenders: [], txTo: null, callPath: [] });
         const missingSwap = makeSwapEvent('0xswap_missing');
-        vi.spyOn(eventsRepository, 'getEvents').mockResolvedValue([emptySwap, missingSwap]);
+        const directFrontierSwap = makeSwapEvent('0xswap_direct', {
+            txTo: '0xB3C45499aa0ad2fF5d586E7d473C75d5781c557B',
+            tokenSenders: ['0x8f10b468b06c6fd214b65f87778827f7d113f996'],
+            txSwapCount: 1,
+        });
+        vi.spyOn(eventsRepository, 'getEvents').mockResolvedValue([emptySwap, missingSwap, directFrontierSwap]);
         const getLookupSpy = vi.spyOn(aggregatorsModule, 'getAggregatorLookup');
 
         const result = await execute(`
@@ -119,6 +124,7 @@ describe('poolResolvers GqlPoolSwapEventV3 aggregator attribution', () => {
         expect(result.data?.poolEvents).toEqual([
             { id: '0xswap_empty', aggregator: null, aggregators: [] },
             { id: '0xswap_missing', aggregator: null, aggregators: [] },
+            { id: '0xswap_direct', aggregator: null, aggregators: [] },
         ]);
         expect(getLookupSpy).not.toHaveBeenCalled();
     });

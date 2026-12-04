@@ -66,19 +66,21 @@ const balancerResolvers: Resolvers = {
     GqlPoolSwapEventV3: {
         aggregator: async (parent) => {
             const attribution = parent as GqlPoolSwapEventV3WithAttribution;
-            if (!hasSwapAttribution(attribution)) {
+            const chain = parent.chain as Chain;
+            if (!hasSwapAttribution(chain, attribution)) {
                 return null;
             }
             const lookup = await getAggregatorLookup();
-            return resolveSwapAggregators(parent.chain as Chain, attribution, lookup)[0] ?? null;
+            return resolveSwapAggregators(chain, attribution, lookup)[0] ?? null;
         },
         aggregators: async (parent) => {
             const attribution = parent as GqlPoolSwapEventV3WithAttribution;
-            if (!hasSwapAttribution(attribution)) {
+            const chain = parent.chain as Chain;
+            if (!hasSwapAttribution(chain, attribution)) {
                 return [];
             }
             const lookup = await getAggregatorLookup();
-            return resolveSwapAggregators(parent.chain as Chain, attribution, lookup);
+            return resolveSwapAggregators(chain, attribution, lookup);
         },
     },
 };

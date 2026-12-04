@@ -311,6 +311,16 @@ describe('swap-call-paths enricher', () => {
             ],
         );
         expect(unambiguousSubset.get('swap-1')).toEqual(['0xaaa']);
+
+        // Trace with fewer matching logs than indexed swaps leaves the group unresolved
+        const shortTrace = matchTxSwapCallPaths(
+            [
+                { id: 'swap-1', tx: '0xtx1', logIndex: 5, poolId: POOL_A, tokenIn: TOKEN_A, tokenOut: TOKEN_B },
+                { id: 'swap-2', tx: '0xtx1', logIndex: 9, poolId: POOL_A, tokenIn: TOKEN_A, tokenOut: TOKEN_B },
+            ],
+            [{ callPath: ['0xaaa'], pool: POOL_A, tokenIn: TOKEN_A, tokenOut: TOKEN_B }],
+        );
+        expect(shortTrace.size).toBe(0);
     });
 
     it('deduplicates RPC traces per transaction and attaches callPath onto SwapEvent payloads', async () => {

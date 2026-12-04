@@ -227,13 +227,26 @@ describe('aggregators metadata resolver', () => {
     });
 
     it('checks whether swap attribution inputs are present', () => {
-        expect(hasSwapAttribution({})).toBe(false);
-        expect(hasSwapAttribution({ callPath: [], txTo: null, tokenSenders: [] })).toBe(false);
-        expect(hasSwapAttribution({ tokenSenders: ['0x1234'] })).toBe(false);
-        expect(hasSwapAttribution({ tokenSenders: ['0x1234'], txSwapCount: 2 })).toBe(false);
-        expect(hasSwapAttribution({ tokenSenders: ['0x1234'], txSwapCount: 1 })).toBe(true);
-        expect(hasSwapAttribution({ txTo: '0x1234' })).toBe(true);
-        expect(hasSwapAttribution({ callPath: ['0x1234'] })).toBe(true);
+        expect(hasSwapAttribution(Chain.MAINNET, {})).toBe(false);
+        expect(hasSwapAttribution(Chain.MAINNET, { callPath: [], txTo: null, tokenSenders: [] })).toBe(false);
+        expect(hasSwapAttribution(Chain.MAINNET, { tokenSenders: ['0x1234'] })).toBe(false);
+        expect(hasSwapAttribution(Chain.MAINNET, { tokenSenders: ['0x1234'], txSwapCount: 2 })).toBe(false);
+        expect(
+            hasSwapAttribution(Chain.MAINNET, {
+                txTo: '0xB3C45499aa0ad2fF5d586E7d473C75d5781c557B',
+                tokenSenders: ['0x8f10b468b06c6fd214b65f87778827f7d113f996'],
+                txSwapCount: 1,
+            }),
+        ).toBe(false);
+        expect(
+            hasSwapAttribution(Chain.MAINNET, {
+                txTo: '0xB3C45499aa0ad2fF5d586E7d473C75d5781c557B',
+                callPath: ['0x1234'],
+            }),
+        ).toBe(true);
+        expect(hasSwapAttribution(Chain.MAINNET, { tokenSenders: ['0x1234'], txSwapCount: 1 })).toBe(true);
+        expect(hasSwapAttribution(Chain.MAINNET, { txTo: '0x1234' })).toBe(true);
+        expect(hasSwapAttribution(Chain.MAINNET, { callPath: ['0x1234'] })).toBe(true);
     });
 
     it('caches results for TTL and coalesces concurrent in-flight fetches', async () => {
