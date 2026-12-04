@@ -112,16 +112,28 @@ export class TokenPriceService {
         range: GqlTokenChartDataRange,
         chain: Chain,
     ): Promise<TokenPriceItem[]> {
-        const startTimestamp = this.getStartTimestampFromRange(range);
-
-        const data = await prisma.prismaTokenPrice.findMany({
-            where: {
-                chain: chain,
-                tokenAddress: { in: [tokenIn, tokenOut] },
-                timestamp: { gt: startTimestamp },
-            },
-            orderBy: { timestamp: 'asc' },
-        });
+        let data: Pick<PrismaTokenPrice, 'tokenAddress' | 'timestamp' | 'close'>[];
+        if (range === 'ALL') {
+            data = await prisma.$queryRaw<typeof data>`SELECT
+                "tokenAddress",
+                (FLOOR("timestamp" / 86400) * 86400)::INTEGER AS "timestamp",
+                AVG("close") AS "close"
+            FROM "PrismaTokenPrice"
+            WHERE "tokenAddress" = ANY(${[tokenIn, tokenOut]})
+                AND "chain" = ${chain}::"Chain"
+            GROUP BY "tokenAddress", FLOOR("timestamp" / 86400) * 86400
+            ORDER BY "timestamp" ASC`;
+        } else {
+            const startTimestamp = this.getStartTimestampFromRange(range);
+            data = await prisma.prismaTokenPrice.findMany({
+                where: {
+                    chain: chain,
+                    tokenAddress: { in: [tokenIn, tokenOut] },
+                    timestamp: { gt: startTimestamp },
+                },
+                orderBy: { timestamp: 'asc' },
+            });
+        }
 
         const tokenInData = data.filter((item) => item.tokenAddress === tokenIn);
         const tokenOutData = data.filter((item) => item.tokenAddress === tokenOut);
