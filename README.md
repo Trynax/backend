@@ -133,6 +133,7 @@ The GraphQL API is read-only (queries only, no mutations). Built images can run 
 ## Tests
 
 - `bun run test` runs the unit tests.
+- `bun run test:db` needs `docker compose up -d` (or `TEST_DATABASE_URL`). It applies Prisma migrations to an isolated `frontier_db_test` database and runs deterministic PostgreSQL integration tests for raw SQL queries, triggers, indexes, and advisory locks (also executed in CI).
 - `bun run test:e2e` needs `docker compose up -d`. It recreates a `frontier_e2e` database, syncs the live Sepolia pools from the subgraph, and runs the API and a worker against it.
 
 ## Database changes

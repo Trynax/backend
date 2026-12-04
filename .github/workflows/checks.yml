@@ -2,10 +2,17 @@ name: Checks
 
 on:
     pull_request:
+    push:
+        branches:
+            - main
     schedule:
         # Daily check that live Ormi Labs subgraph schemas remain compatible with our queries and build.
         - cron: '0 6 * * *'
     workflow_dispatch:
+
+concurrency:
+    group: checks-${{ github.ref }}
+    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
     contents: read
@@ -14,8 +21,23 @@ jobs:
     # The production ruleset requires this job by name.
     Build:
         runs-on: ubuntu-latest
+        timeout-minutes: 15
+        services:
+            postgres:
+                image: postgres:18-alpine
+                env:
+                    POSTGRES_USER: backend
+                    POSTGRES_PASSWORD: let-me-in
+                    POSTGRES_DB: frontier_ci_test
+                ports:
+                    - 5432:5432
+                options: >-
+                    --health-cmd "pg_isready -U backend -d frontier_ci_test"
+                    --health-interval 5s
+                    --health-timeout 5s
+                    --health-retries 10
         env:
-            DATABASE_URL: postgresql://build:build@localhost:5432/build?schema=public
+            DATABASE_URL: postgresql://backend:let-me-in@127.0.0.1:5432/frontier_ci_test?schema=public
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
             - name: Read the Bun version from the Dockerfile
@@ -34,13 +56,21 @@ jobs:
               run: bun run format:check
             - name: Check no console.* in app code
               run: bun run lint:logs
+            - name: Validate Prisma schema
+              run: bunx prisma validate --schema prisma/schema
             - name: Generate GraphQL clients and API schema
               env:
                   PORT: 4000
                   NODE_ENV: development
               run: bunx prisma generate --schema prisma/schema && bun run generate
+            - name: Apply and verify Prisma migrations
+              run: |
+                  bunx prisma migrate deploy --schema prisma/schema
+                  bunx prisma migrate status --schema prisma/schema
             - name: Run unit tests
               run: bun run test -- run
+            - name: Run PostgreSQL integration tests
+              run: bun run test:db
             - name: Run build
               run: bun run build
             - name: Typecheck tests
