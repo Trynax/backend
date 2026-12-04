@@ -1,7 +1,11 @@
 import { Chain } from '@prisma/client';
 import { poolService } from '../../../../modules/pool/pool.service';
 import { PoolAggregatorLoader } from '../../../../modules/pool/lib/pool-aggregator-loader';
-import { getAggregatorLookup, resolveSwapAggregator } from '../../../../modules/content/lib/aggregators';
+import {
+    getAggregatorLookup,
+    hasSwapAttribution,
+    resolveSwapAggregators,
+} from '../../../../modules/content/lib/aggregators';
 import { GqlPoolSwapEventV3WithAttribution } from '../../../../modules/controllers/event-query-controller';
 import { GqlChain, Resolvers } from '../generated-schema';
 import { EventsQueryController } from '../../../../modules/controllers';
@@ -61,12 +65,22 @@ const balancerResolvers: Resolvers = {
     },
     GqlPoolSwapEventV3: {
         aggregator: async (parent) => {
-            const tokenSenders = (parent as GqlPoolSwapEventV3WithAttribution).tokenSenders;
-            if (!tokenSenders || tokenSenders.length === 0) {
+            const attribution = parent as GqlPoolSwapEventV3WithAttribution;
+            const chain = parent.chain as Chain;
+            if (!hasSwapAttribution(chain, attribution)) {
                 return null;
             }
             const lookup = await getAggregatorLookup();
-            return resolveSwapAggregator(parent.chain as Chain, tokenSenders, lookup);
+            return resolveSwapAggregators(chain, attribution, lookup)[0] ?? null;
+        },
+        aggregators: async (parent) => {
+            const attribution = parent as GqlPoolSwapEventV3WithAttribution;
+            const chain = parent.chain as Chain;
+            if (!hasSwapAttribution(chain, attribution)) {
+                return [];
+            }
+            const lookup = await getAggregatorLookup();
+            return resolveSwapAggregators(chain, attribution, lookup);
         },
     },
 };

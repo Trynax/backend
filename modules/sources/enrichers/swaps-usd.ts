@@ -113,6 +113,8 @@ export async function swapsUsd(
                     : undefined,
                 ...(swap.payload.tokenSenders ? { tokenSenders: swap.payload.tokenSenders } : {}),
                 ...(swap.payload.txTo ? { txTo: swap.payload.txTo } : {}),
+                ...(swap.payload.txSwapCount ? { txSwapCount: swap.payload.txSwapCount } : {}),
+                ...(swap.payload.callPath ? { callPath: swap.payload.callPath } : {}),
             };
 
             const valueUSD =

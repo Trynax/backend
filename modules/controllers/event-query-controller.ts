@@ -12,6 +12,9 @@ import { eventsRepository } from '../repositories/events';
 
 export type GqlPoolSwapEventV3WithAttribution = GqlPoolSwapEventV3 & {
     tokenSenders?: string[];
+    txTo?: string | null;
+    txSwapCount?: number;
+    callPath?: string[];
 };
 
 const parseJoinExit = (event: JoinExitEvent): GqlPoolAddRemoveEventV3 => {
@@ -51,7 +54,11 @@ const parseSwap = (event: SwapEvent): GqlPoolSwapEventV3WithAttribution => {
             ...event.payload.fee,
             valueUSD: Number(event.payload.fee.valueUSD),
         },
+        aggregators: [],
         tokenSenders: event.payload.tokenSenders,
+        txTo: event.payload.txTo,
+        txSwapCount: event.payload.txSwapCount,
+        callPath: event.payload.callPath,
     };
 };
 

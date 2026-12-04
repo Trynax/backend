@@ -1,4 +1,5 @@
 import { Chain } from '@prisma/client';
+import { isFrontierDirectRouter } from '../../../config';
 import { chainToChainId } from '../../../config/chain-id-to-chain';
 import { contentSources } from '../../../config/content-sources';
 import { logger } from '../../common/logger';
@@ -115,29 +116,96 @@ export async function getAggregatorLookup(fetchImpl: typeof fetch = fetch): Prom
     return inFlightFetch;
 }
 
-/** Matches the first Vault token sender on `chain` against the aggregator lookup map. */
-export function resolveSwapAggregator(
+export interface SwapAttributionInput {
+    callPath?: string[];
+    txTo?: string | null;
+    tokenSenders?: string[];
+    txSwapCount?: number;
+}
+
+export function hasSwapAttribution(chain: Chain, attribution: SwapAttributionInput): boolean {
+    if ((attribution.callPath?.length ?? 0) > 0) {
+        return true;
+    }
+
+    if (isFrontierDirectRouter(chain, attribution.txTo)) {
+        return false;
+    }
+
+    return Boolean(attribution.txTo) || (attribution.txSwapCount === 1 && (attribution.tokenSenders?.length ?? 0) > 0);
+}
+
+/**
+ * Resolves all distinct aggregators involved in a swap, ordered from outermost router/settlement
+ * contract to innermost vault executor.
+ *
+ * When a per-swap `callPath` from an RPC call trace is present, only addresses on that exact
+ * call stack are matched (preventing sibling-branch contamination in batch settlements such as CoW).
+ *
+ * When `callPath` is absent:
+ * - Receipt-wide `tokenSenders` is only consulted when `txSwapCount === 1` (known single-swap
+ *   transaction), returning `[txTo, senderMatch]` deduplicated by aggregator `id`.
+ * - When `txSwapCount !== 1` (known multi-swap transaction or legacy row with unknown count),
+ *   only the recognized transaction recipient (`txTo`) match is returned so sibling branches
+ *   cannot leak across swaps.
+ */
+export function resolveSwapAggregators(
     chain: Chain,
-    tokenSenders: string[] | undefined,
+    attribution: SwapAttributionInput,
     lookup: AggregatorLookup,
-): ResolvedAggregator | null {
-    if (!tokenSenders || tokenSenders.length === 0 || lookup.size === 0) {
-        return null;
+): ResolvedAggregator[] {
+    if (lookup.size === 0) {
+        return [];
     }
 
     const chainId = chainToChainId[chain];
     if (!chainId) {
-        return null;
+        return [];
     }
 
-    for (const sender of tokenSenders) {
+    if (attribution.callPath && attribution.callPath.length > 0) {
+        const resolved: ResolvedAggregator[] = [];
+        const seenIds = new Set<string>();
+
+        for (const address of attribution.callPath) {
+            if (!address) continue;
+            const match = lookup.get(makeKey(chainId, address));
+            if (match && !seenIds.has(match.id)) {
+                seenIds.add(match.id);
+                resolved.push(match);
+            }
+        }
+
+        return resolved;
+    }
+
+    if (isFrontierDirectRouter(chain, attribution.txTo)) {
+        return [];
+    }
+
+    const txToMatch = attribution.txTo ? (lookup.get(makeKey(chainId, attribution.txTo)) ?? null) : null;
+
+    if (attribution.txSwapCount !== 1) {
+        return txToMatch ? [txToMatch] : [];
+    }
+
+    const distinctSenderMatches: ResolvedAggregator[] = [];
+    const seenSenderIds = new Set<string>(txToMatch ? [txToMatch.id] : []);
+
+    for (const sender of attribution.tokenSenders ?? []) {
+        if (!sender) continue;
         const match = lookup.get(makeKey(chainId, sender));
-        if (match) {
-            return match;
+        if (match && !seenSenderIds.has(match.id)) {
+            seenSenderIds.add(match.id);
+            distinctSenderMatches.push(match);
         }
     }
 
-    return null;
+    if (distinctSenderMatches.length === 1) {
+        return txToMatch ? [txToMatch, distinctSenderMatches[0]] : [distinctSenderMatches[0]];
+    }
+
+    return txToMatch ? [txToMatch] : [];
 }
 
 export function resetAggregatorCacheForTests(): void {

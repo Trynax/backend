@@ -20,6 +20,7 @@
         "sync-config": "bun scripts/sync-network-config.ts",
         "sor-backtest": "bun scripts/sor-backtest.ts",
         "test": "vitest",
+        "test:db": "vitest run --config vitest.db.config.mts",
         "test:e2e": "vitest run --config vitest.e2e.config.mts",
         "vitest": "vitest",
         "task": "bun run tasks/index.ts",

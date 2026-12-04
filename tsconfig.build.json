@@ -1,4 +1,13 @@
 {
     "extends": "./tsconfig.json",
-    "exclude": ["node_modules", "debug", "scripts", "**/*.spec.ts", "**/*.test.ts", "**/*.e2e.ts"]
+    "exclude": [
+        "node_modules",
+        "debug",
+        "scripts",
+        "test/db/**",
+        "**/*.spec.ts",
+        "**/*.test.ts",
+        "**/*.db.ts",
+        "**/*.e2e.ts"
+    ]
 }

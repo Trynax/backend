@@ -1145,5 +1145,9 @@ type GqlPoolSwapEventV3 implements GqlPoolEvent {
     """
     Aggregator that routed the swap, if matched against Frontier aggregator metadata.
     """
-    aggregator: GqlPoolSwapAggregator
+    aggregator: GqlPoolSwapAggregator @deprecated(reason: "Use aggregators instead")
+    """
+    Aggregators involved in routing the swap, ordered outer -> inner (e.g. meta-aggregator -> executor).
+    """
+    aggregators: [GqlPoolSwapAggregator!]!
 }

@@ -3,7 +3,7 @@ import { join, relative } from 'node:path';
 
 const SCAN_DIRS = ['apps', 'modules', 'config', 'prisma'];
 const SKIP_DIRS = new Set(['node_modules', 'generated', '__mocks__']);
-const TEST_FILE_RE = /\.(test|spec|e2e)\.ts$/;
+const TEST_FILE_RE = /\.(test|spec|db|e2e)\.ts$/;
 const CONSOLE_CALL_RE =
     /\bconsole\s*\.\s*(log|info|warn|error|debug|trace|table|dir|time|timeEnd|timeLog|assert|count|group|groupEnd)\b/;
 

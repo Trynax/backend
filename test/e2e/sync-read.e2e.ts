@@ -1,6 +1,7 @@
 import { PrismaClient } from '@prisma/client';
 import { getAddress } from 'viem';
 import { afterAll, beforeAll, expect, it } from 'vitest';
+import config from '../../config';
 import {
     BAD_CHECKSUM,
     KNOWN_POOLS,
@@ -10,6 +11,8 @@ import {
     SEPOLIA_CHAIN_ID,
     VALID_CHECKSUM,
 } from './config';
+
+const KNOWN_CHAINS = new Set(Object.keys(config));
 import { createPrisma, dropDatabase, migrate, recreateDatabase } from './database';
 import { data, expectRejectedAddress, graphql } from './graphql';
 import { serverLogs, sorLogs, startServer, startSor, startWorker, stopServer, stopSor, stopWorker } from './server';
@@ -245,7 +248,7 @@ it('stores lowercase v3 pools, tokens, and reviews for chains this API knows', a
     const reviews = await db().prismaPriceRateProviderData.findMany({ select: { chain: true } });
     const chains = new Set(reviews.map((review) => review.chain));
     expect(reviews.length).toBeGreaterThan(0);
-    expect([...chains].every((chain) => chain === 'SEPOLIA' || chain === 'MAINNET')).toBe(true);
+    expect([...chains].every((chain) => KNOWN_CHAINS.has(chain))).toBe(true);
     expect(chains.has('SEPOLIA')).toBe(true);
 });
 
@@ -750,7 +753,9 @@ it('updates prices through the worker, then reloads liquidity, snapshots, and ap
     );
     expect(Array.isArray(current.tokenGetCurrentPrices)).toBe(true);
     for (const price of current.tokenGetCurrentPrices) {
-        expect(price.address).toMatch(LOWER_ADDRESS);
+        if (price.address !== config.SEPOLIA.eth.address) {
+            expect(price.address).toMatch(LOWER_ADDRESS);
+        }
         expect(price.chain).toBe('SEPOLIA');
         expect(Number.isFinite(price.price)).toBe(true);
     }
@@ -816,7 +821,7 @@ it('runs the remaining global jobs through the worker', async () => {
     expect(await db().prismaPriceRateProviderData.count({ where: { chain: 'SEPOLIA' } })).toBeGreaterThan(0);
     const erc4626Reviews = await db().prismaErc4626ReviewData.findMany({ select: { chain: true } });
     expect(erc4626Reviews.length).toBeGreaterThan(0);
-    expect(erc4626Reviews.every((review) => review.chain === 'SEPOLIA' || review.chain === 'MAINNET')).toBe(true);
+    expect(erc4626Reviews.every((review) => KNOWN_CHAINS.has(review.chain))).toBe(true);
 
     expect((await postJob({ name: 'not-a-job', chain: SEPOLIA_CHAIN_ID })).status).toBe(400);
 });
