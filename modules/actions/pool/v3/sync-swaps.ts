@@ -2,9 +2,13 @@ import { Chain } from '@prisma/client';
 import { V3VaultSubgraphClient } from '../../../sources/subgraphs';
 import _ from 'lodash';
 import { swapV3Transformer } from '../../../sources/transformers/swap-v3-transformer';
+import { enrichSwapsWithCallPaths } from '../../../sources/enrichers/swap-call-paths';
 import { swapsUsd } from '../../../sources/enrichers/swaps-usd';
 import { eventsRepository, EventStoreRepository, LatestEventRepository } from '../../../repositories/events';
 import { getLastSyncedBlock, upsertLastSyncedBlock } from '../../last-synced-block';
+
+const LIVE_TRACE_MAX_DURATION_MS = 15_000;
+const LIVE_TRACE_TIMEOUT_MS = 5_000;
 
 /**
  * Adds all swaps since daysToSync to the database. Checks for latest synced swap to avoid duplicate work.
@@ -27,8 +31,14 @@ export async function syncSwaps(
 
     // TODO: parse batchSwaps, if needed
 
-    // Enrich with USD values
-    const dbEntries = await swapsUsd(dbSwaps, chain);
+    // Enrich with call paths (bounded best-effort RPC trace) and USD values
+    const tracedSwaps = await enrichSwapsWithCallPaths(dbSwaps, chain, {
+        maxDurationMs: LIVE_TRACE_MAX_DURATION_MS,
+        timeoutMs: LIVE_TRACE_TIMEOUT_MS,
+        maxRetries: 1,
+        abortOnRateLimit: true,
+    });
+    const dbEntries = await swapsUsd(tracedSwaps, chain);
     await eventRepo.storeEvents(dbEntries);
 
     // Store last block
