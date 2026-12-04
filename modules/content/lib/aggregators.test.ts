@@ -5,7 +5,6 @@ import {
     buildAggregatorLookup,
     getAggregatorLookup,
     hasSwapAttribution,
-    isDirectSingleAggregatorTx,
     resetAggregatorCacheForTests,
     resolveSwapAggregators,
 } from './aggregators';
@@ -223,63 +222,6 @@ describe('aggregators metadata resolver', () => {
         expect(hasSwapAttribution({ tokenSenders: ['0x1234'], txSwapCount: 1 })).toBe(true);
         expect(hasSwapAttribution({ txTo: '0x1234' })).toBe(true);
         expect(hasSwapAttribution({ callPath: ['0x1234'] })).toBe(true);
-    });
-
-    it('identifies direct single-aggregator txs only when txTo and every tokenSender map to the same aggregator id', () => {
-        const lookup = buildAggregatorLookup(SAMPLE_ENTRIES);
-
-        // 1inch Router + 1inch Executor -> same aggregator id
-        expect(
-            isDirectSingleAggregatorTx(
-                Chain.MAINNET,
-                '0x111111125421cA6dc452d289314280a0f8842A65',
-                ['0x111116056aD60f0f4Fb52d60852F9acD2fAFCA11'],
-                lookup,
-            ),
-        ).toBe(true);
-
-        // 1inch Router + unknown sender -> false (could be unlisted inner executor)
-        expect(
-            isDirectSingleAggregatorTx(
-                Chain.MAINNET,
-                '0x111111125421cA6dc452d289314280a0f8842A65',
-                ['0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'],
-                lookup,
-            ),
-        ).toBe(false);
-
-        // 1inch Router + mix of 1inch Executor and unknown sender -> false
-        expect(
-            isDirectSingleAggregatorTx(
-                Chain.MAINNET,
-                '0x111111125421cA6dc452d289314280a0f8842A65',
-                ['0x111116056aD60f0f4Fb52d60852F9acD2fAFCA11', '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'],
-                lookup,
-            ),
-        ).toBe(false);
-
-        // LI.FI + 1inch Executor -> different aggregator ids -> false
-        expect(
-            isDirectSingleAggregatorTx(
-                Chain.MAINNET,
-                '0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE',
-                ['0x111116056aD60f0f4Fb52d60852F9acD2fAFCA11'],
-                lookup,
-            ),
-        ).toBe(false);
-
-        // Empty tokenSenders or empty lookup -> false
-        expect(
-            isDirectSingleAggregatorTx(Chain.MAINNET, '0x111111125421cA6dc452d289314280a0f8842A65', [], lookup),
-        ).toBe(false);
-        expect(
-            isDirectSingleAggregatorTx(
-                Chain.MAINNET,
-                '0x111111125421cA6dc452d289314280a0f8842A65',
-                ['0x111116056aD60f0f4Fb52d60852F9acD2fAFCA11'],
-                new Map(),
-            ),
-        ).toBe(false);
     });
 
     it('caches results for TTL and coalesces concurrent in-flight fetches', async () => {
