@@ -2,6 +2,7 @@ import { Chain } from '@prisma/client';
 import { V3VaultSubgraphClient } from '../../../sources/subgraphs';
 import _ from 'lodash';
 import { swapV3Transformer } from '../../../sources/transformers/swap-v3-transformer';
+import { enrichSwapsWithCallPaths } from '../../../sources/enrichers/swap-call-paths';
 import { swapsUsd } from '../../../sources/enrichers/swaps-usd';
 import { eventsRepository, EventStoreRepository, LatestEventRepository } from '../../../repositories/events';
 import { getLastSyncedBlock, upsertLastSyncedBlock } from '../../last-synced-block';
@@ -27,8 +28,9 @@ export async function syncSwaps(
 
     // TODO: parse batchSwaps, if needed
 
-    // Enrich with USD values
-    const dbEntries = await swapsUsd(dbSwaps, chain);
+    // Enrich with call paths (best-effort RPC trace) and USD values
+    const tracedSwaps = await enrichSwapsWithCallPaths(dbSwaps, chain);
+    const dbEntries = await swapsUsd(tracedSwaps, chain);
     await eventRepo.storeEvents(dbEntries);
 
     // Store last block

@@ -105,8 +105,10 @@ export async function run(job: string = process.argv[2], chainId: string = proce
     } else if (job === 'backfill-event-prices') {
         return EventController().backfillEventPrices(getChain());
     } else if (job === 'backfill-swap-attribution-v3') {
-        const dryRun = process.argv[4] === '--dry-run';
-        return EventController().backfillSwapAttributionV3(getChain(), { dryRun });
+        const flags = process.argv.slice(4);
+        const dryRun = flags.includes('--dry-run');
+        const includeCallPaths = !flags.includes('--no-call-paths');
+        return EventController().backfillSwapAttributionV3(getChain(), { dryRun, includeCallPaths });
     } else if (job === 'update-liquidity-24h-ago-v3') {
         return PoolController().updateLiquidity24hAgoV3(getChain());
     } else if (job === 'sync-bpt-balances') {

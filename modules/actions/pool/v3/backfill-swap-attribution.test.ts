@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Chain } from '@prisma/client';
 import { prisma } from '../../../../prisma/prisma-client';
+import { CallTraceFrame, VAULT_SWAP_SELECTOR } from '../../../sources/enrichers/swap-call-paths';
 import { SwapFragment } from '../../../sources/subgraphs/vault/generated/types';
 import { backfillSwapAttribution } from './backfill-swap-attribution';
+
+const VAULT = '0xFF00009C1A83Ec25434522ef355b99e9a70000FF';
 
 function makeSwap(overrides: Partial<SwapFragment> = {}): SwapFragment {
     return {
@@ -45,11 +48,12 @@ describe('backfillSwapAttribution', () => {
                 ]),
         };
 
-        const result = await backfillSwapAttribution(client, Chain.MAINNET);
+        const result = await backfillSwapAttribution(client, Chain.MAINNET, { includeCallPaths: false });
 
         expect(result).toEqual({
             chain: Chain.MAINNET,
             scannedSubgraphSwaps: 3,
+            tracedCallPaths: 0,
             candidateSwaps: 2,
             updatedRows: 2,
         });
@@ -63,17 +67,69 @@ describe('backfillSwapAttribution', () => {
         expect(JSON.stringify(sqlArg.values)).toContain('0xb3c45499aa0ad2ff5d586e7d473c75d5781c557b');
     });
 
+    it('merges traced callPaths into the JSONB patch alongside subgraph attribution', async () => {
+        const executeSpy = vi.spyOn(prisma, '$executeRaw').mockResolvedValue(1);
+        const client = {
+            getAllSwaps: vi.fn().mockResolvedValue([
+                makeSwap({
+                    id: '0xswap1',
+                    tokenSenders: [],
+                    txTo: null,
+                    transactionHash: '0xtx_traced',
+                }),
+            ]),
+        };
+
+        const traceTransaction = vi.fn().mockResolvedValue({
+            type: 'CALL',
+            to: '0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE',
+            calls: [
+                {
+                    type: 'CALL',
+                    to: '0x111116056aD60f0f4Fb52d60852F9acD2fAFCA11',
+                    calls: [
+                        {
+                            type: 'CALL',
+                            to: VAULT,
+                            input: VAULT_SWAP_SELECTOR,
+                        },
+                    ],
+                },
+            ],
+        } satisfies CallTraceFrame);
+
+        const result = await backfillSwapAttribution(client, Chain.MAINNET, { traceTransaction });
+
+        expect(result).toEqual({
+            chain: Chain.MAINNET,
+            scannedSubgraphSwaps: 1,
+            tracedCallPaths: 1,
+            candidateSwaps: 1,
+            updatedRows: 1,
+        });
+        expect(traceTransaction).toHaveBeenCalledWith('0xtx_traced');
+        const sqlArg = executeSpy.mock.calls[0][0] as { strings: string[]; values: unknown[] };
+        const serializedValues = JSON.stringify(sqlArg.values);
+        expect(serializedValues).toContain('callPath');
+        expect(serializedValues).toContain('0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae');
+        expect(serializedValues).toContain('0x111116056ad60f0f4fb52d60852f9acd2fafca11');
+    });
+
     it('skips DB writes in dryRun mode', async () => {
         const executeSpy = vi.spyOn(prisma, '$executeRaw').mockResolvedValue(1);
         const client = {
             getAllSwaps: vi.fn().mockResolvedValue([makeSwap()]),
         };
 
-        const result = await backfillSwapAttribution(client, Chain.BASE, { dryRun: true });
+        const result = await backfillSwapAttribution(client, Chain.BASE, {
+            dryRun: true,
+            includeCallPaths: false,
+        });
 
         expect(result).toEqual({
             chain: Chain.BASE,
             scannedSubgraphSwaps: 1,
+            tracedCallPaths: 0,
             candidateSwaps: 1,
             updatedRows: 0,
         });

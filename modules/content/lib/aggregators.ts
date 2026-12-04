@@ -115,29 +115,73 @@ export async function getAggregatorLookup(fetchImpl: typeof fetch = fetch): Prom
     return inFlightFetch;
 }
 
+export interface SwapAttributionInput {
+    callPath?: string[];
+    txTo?: string | null;
+    tokenSenders?: string[];
+}
+
+export function hasSwapAttribution(attribution: SwapAttributionInput): boolean {
+    return (
+        (attribution.callPath?.length ?? 0) > 0 ||
+        Boolean(attribution.txTo) ||
+        (attribution.tokenSenders?.length ?? 0) > 0
+    );
+}
+
+/**
+ * Resolves all distinct aggregators involved in a swap, ordered from outermost router/settlement
+ * contract to innermost vault executor.
+ *
+ * When a per-swap `callPath` from an RPC call trace is present, only addresses on that exact
+ * call stack are matched (preventing sibling-branch contamination in batch settlements such as CoW).
+ * Otherwise, falls back to `[txTo, ...tokenSenders]` from subgraph attribution.
+ */
+export function resolveSwapAggregators(
+    chain: Chain,
+    attribution: SwapAttributionInput,
+    lookup: AggregatorLookup,
+): ResolvedAggregator[] {
+    if (lookup.size === 0) {
+        return [];
+    }
+
+    const chainId = chainToChainId[chain];
+    if (!chainId) {
+        return [];
+    }
+
+    const candidates =
+        attribution.callPath && attribution.callPath.length > 0
+            ? attribution.callPath
+            : [...(attribution.txTo ? [attribution.txTo] : []), ...(attribution.tokenSenders ?? [])];
+
+    if (candidates.length === 0) {
+        return [];
+    }
+
+    const resolved: ResolvedAggregator[] = [];
+    const seenIds = new Set<string>();
+
+    for (const address of candidates) {
+        if (!address) continue;
+        const match = lookup.get(makeKey(chainId, address));
+        if (match && !seenIds.has(match.id)) {
+            seenIds.add(match.id);
+            resolved.push(match);
+        }
+    }
+
+    return resolved;
+}
+
 /** Matches the first Vault token sender on `chain` against the aggregator lookup map. */
 export function resolveSwapAggregator(
     chain: Chain,
     tokenSenders: string[] | undefined,
     lookup: AggregatorLookup,
 ): ResolvedAggregator | null {
-    if (!tokenSenders || tokenSenders.length === 0 || lookup.size === 0) {
-        return null;
-    }
-
-    const chainId = chainToChainId[chain];
-    if (!chainId) {
-        return null;
-    }
-
-    for (const sender of tokenSenders) {
-        const match = lookup.get(makeKey(chainId, sender));
-        if (match) {
-            return match;
-        }
-    }
-
-    return null;
+    return resolveSwapAggregators(chain, { tokenSenders }, lookup)[0] ?? null;
 }
 
 export function resetAggregatorCacheForTests(): void {
